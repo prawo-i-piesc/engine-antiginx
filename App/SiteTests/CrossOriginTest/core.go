@@ -59,6 +59,14 @@ type CrossOriginAnalysis struct {
 	SecurityIssues     []string `json:"securityIssues"`
 }
 
+// policyToken returns the policy a header declares, lowercased and without its parameters:
+// COEP and COOP are structured headers that may carry report-to, as in
+// `require-corp; report-to="default"`, which declares require-corp.
+func policyToken(header string) string {
+	token, _, _ := strings.Cut(header, ";")
+	return SiteTests.NormalizeHeaderValue(token)
+}
+
 // analyzeCrossOriginHeaders parses and analyzes all three cross-origin security headers to
 // determine the overall security posture and isolation effectiveness.
 func analyzeCrossOriginHeaders(coepHeader, corpHeader, coopHeader string) CrossOriginAnalysis {
@@ -66,9 +74,9 @@ func analyzeCrossOriginHeaders(coepHeader, corpHeader, coopHeader string) CrossO
 		HasCOEP:            coepHeader != "",
 		HasCORP:            corpHeader != "",
 		HasCOOP:            coopHeader != "",
-		COEPValue:          SiteTests.NormalizeHeaderValue(coepHeader),
-		CORPValue:          SiteTests.NormalizeHeaderValue(corpHeader),
-		COOPValue:          SiteTests.NormalizeHeaderValue(coopHeader),
+		COEPValue:          policyToken(coepHeader),
+		CORPValue:          policyToken(corpHeader),
+		COOPValue:          policyToken(coopHeader),
 		SecurityIssues:     []string{},
 		ConfiguredHeaders:  []string{},
 		MissingHeaders:     []string{},
@@ -83,7 +91,7 @@ func analyzeCrossOriginHeaders(coepHeader, corpHeader, coopHeader string) CrossO
 		}
 	} else {
 		analysis.MissingHeaders = append(analysis.MissingHeaders, "Cross-Origin-Embedder-Policy")
-		analysis.SecurityIssues = append(analysis.SecurityIssues, "Missing Cross-Origin-Embedder-Policy header - vulnerable to cross-origin resource embedding attacks")
+		analysis.SecurityIssues = append(analysis.SecurityIssues, "Missing Cross-Origin-Embedder-Policy header - the page may load cross-origin resources that have not opted in, so it cannot be cross-origin isolated")
 		analysis.RecommendedActions = append(analysis.RecommendedActions, "Add Cross-Origin-Embedder-Policy: require-corp header")
 	}
 
@@ -104,12 +112,16 @@ func analyzeCrossOriginHeaders(coepHeader, corpHeader, coopHeader string) CrossO
 	// Analyze COOP (Cross-Origin-Opener-Policy)
 	if analysis.HasCOOP {
 		analysis.ConfiguredHeaders = append(analysis.ConfiguredHeaders, "Cross-Origin-Opener-Policy")
-		if analysis.COOPValue != "same-origin" && analysis.COOPValue != "same-origin-allow-popups" && analysis.COOPValue != "unsafe-none" {
-			analysis.SecurityIssues = append(analysis.SecurityIssues, "COOP header has invalid value - use 'same-origin', 'same-origin-allow-popups', or 'unsafe-none'")
-		} else if analysis.COOPValue == "unsafe-none" {
+		switch analysis.COOPValue {
+		case "same-origin":
+		case "unsafe-none":
 			analysis.SecurityIssues = append(analysis.SecurityIssues, "COOP header allows unsafe cross-origin access - consider 'same-origin' for better security")
-		} else if analysis.COOPValue == "same-origin-allow-popups" {
+		case "same-origin-allow-popups":
 			analysis.SecurityIssues = append(analysis.SecurityIssues, "COOP same-origin-allow-popups keeps popups in the same browsing context group, so the page is not cross-origin isolated - use 'same-origin' for isolation")
+		case "noopener-allow-popups":
+			analysis.SecurityIssues = append(analysis.SecurityIssues, "COOP noopener-allow-popups severs the page from whatever opened it but keeps its popups, so the page is not cross-origin isolated - use 'same-origin' for isolation")
+		default:
+			analysis.SecurityIssues = append(analysis.SecurityIssues, "COOP header has invalid value - use 'same-origin', 'same-origin-allow-popups', 'noopener-allow-popups', or 'unsafe-none'")
 		}
 	} else {
 		analysis.MissingHeaders = append(analysis.MissingHeaders, "Cross-Origin-Opener-Policy")
@@ -121,7 +133,7 @@ func analyzeCrossOriginHeaders(coepHeader, corpHeader, coopHeader string) CrossO
 	// subresources to opt in (COEP) and keeps its own browsing context group (COOP).
 	coepSecure := analysis.COEPValue == "require-corp" || analysis.COEPValue == "credentialless"
 	corpSecure := analysis.CORPValue == "same-origin" || analysis.CORPValue == "same-site"
-	coopSecure := analysis.COOPValue == "same-origin" || analysis.COOPValue == "same-origin-allow-popups"
+	coopSecure := analysis.COOPValue == "same-origin" || analysis.COOPValue == "same-origin-allow-popups" || analysis.COOPValue == "noopener-allow-popups"
 	analysis.IsolationEffective = coepSecure && analysis.COOPValue == "same-origin"
 
 	// Grade on the headers that actually protect: one present with a permissive or invalid
@@ -136,7 +148,10 @@ func analyzeCrossOriginHeaders(coepHeader, corpHeader, coopHeader string) CrossO
 	switch {
 	case configuredCount == 3 && len(analysis.SecurityIssues) == 0 && analysis.IsolationEffective:
 		analysis.ProtectionLevel = "Excellent"
-	case configuredCount == 3 && (analysis.IsolationEffective || secureCount == 3):
+	// Isolation is what the headers exist to achieve, so it is Good whatever CORP says: CORP
+	// governs who may load this response, which matters for subresources far more than for
+	// the page itself
+	case analysis.IsolationEffective || (configuredCount == 3 && secureCount == 3):
 		analysis.ProtectionLevel = "Good"
 	case secureCount >= 2:
 		analysis.ProtectionLevel = "Moderate"

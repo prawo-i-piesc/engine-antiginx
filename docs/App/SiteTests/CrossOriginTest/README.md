@@ -21,16 +21,19 @@ go run ./App/main.go test --target example.com --tests cross-origin-x
 
 ## How it works
 
-1. Read all three headers.
+1. Read all three headers and take the policy each declares, lowercased and without
+   parameters — `require-corp; report-to="default"` declares `require-corp`.
 2. Judge each on its own: whether it is present, and whether its value is one of the strict
    ones (`require-corp`, `same-origin`) or one of the permissive ones (`unsafe-none`,
    `cross-origin`).
 3. Count how many are configured strictly, and report whether the combination amounts to
    cross-origin isolation — which needs COEP `require-corp` or `credentialless` together with
    COOP `same-origin`, not either alone. `same-origin-allow-popups` keeps popups in the
-   page's browsing context group, so it does not isolate.
-4. Excellent needs all three headers strict and isolation effective. Good needs all three
-   present and either isolation or all three strict. Otherwise the level follows how many
+   page's browsing context group and `noopener-allow-popups` only severs the page from its
+   opener, so neither isolates, though both count as strict.
+4. Excellent needs all three headers strict and isolation effective. Good needs either
+   isolation — whatever CORP says, since CORP governs who may load this response and matters
+   for subresources far more than for the page — or all three headers strict. Otherwise the level follows how many
    headers are strict — headers present with permissive values count for nothing.
 
 ## What it reports
@@ -38,7 +41,7 @@ go run ./App/main.go test --target example.com --tests cross-origin-x
 | Key | Meaning |
 |---|---|
 | `hasCOEP` / `hasCORP` / `hasCOOP` | Whether each header is present |
-| `coepValue` / `corpValue` / `coopValue` | The values as received |
+| `coepValue` / `corpValue` / `coopValue` | The declared policies, lowercased and without parameters such as `report-to` |
 | `configuredHeaders` | Which of the three are set |
 | `missingHeaders` | Which are absent |
 | `isolationEffective` | Whether the combination achieves cross-origin isolation |
@@ -51,7 +54,7 @@ go run ./App/main.go test --target example.com --tests cross-origin-x
 | Level | When |
 |---|---|
 | **None** | All three headers strict and the page cross-origin isolated |
-| **Info** | All three present and either isolated (e.g. CORP `cross-origin`) or all strict (e.g. COOP `same-origin-allow-popups`) |
+| **Info** | Isolated with CORP missing or permissive (e.g. CORP `cross-origin`), or all three strict without isolation (e.g. COOP `same-origin-allow-popups`) |
 | **Low** | Anything less — two, one or no headers strict, whether absent or present with permissive values such as `unsafe-none` |
 
 Calibrated to OWASP ZAP alert 90004 (Insufficient Site Isolation Against Spectre Vulnerability, Low); see the SiteTests overview for the severity scale.
