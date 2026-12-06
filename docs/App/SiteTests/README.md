@@ -95,7 +95,7 @@ closes a response body on its own:
 | Function | Does |
 |---|---|
 | `BaseURL(target)` | The target's `scheme://host`, which tests probing fixed paths (`/robots.txt`, `/.env`) append to |
-| `Fetch(client, url, maxBytes)` | GETs a URL and returns a `FetchedPage` (status, headers, at most `maxBytes` of body) with the connection already closed |
+| `Fetch(client, url, maxBytes)` | GETs a URL and returns a `FetchedPage` (status, headers, at most `maxBytes` of body, and the URL that answered after redirects) with the connection already closed |
 | `FetchRequest(client, request, maxBytes)` | The same for a prepared request — a POST, extra headers, a context. A failed request returns an empty page; a failed body read still returns the status and headers alongside the error |
 | `ProbeAll(items, concurrency, probe)` | Runs `probe` for every item, at most `concurrency` at a time, and returns the results it reported as found in the order of the items |
 

@@ -24,7 +24,10 @@ go run ./App/main.go test --target example.com --tests dir-listing
 ## How it works
 
 1. Request each directory over an SSRF-protected connection, at most 5 at a time, each
-   with a 10 s budget. Redirects are followed, so `/uploads` → `/uploads/` is handled.
+   with a 10 s budget. Redirects are followed, but the answer counts only when it came from
+   the requested directory on the target: switching to `https` or to or from `www.` is
+   fine, while `/backup/` redirecting to `/css/`, to a login page or to a mirror on another
+   host is not this directory's listing and counts as unreachable.
 2. Keep only `200` answers with an HTML or text content type, reading at most 256 KiB.
 3. Compare the body against the signatures in `data.go`. A signature matches when all of
    its markers appear, case-insensitively; the first match names the server, and a bare

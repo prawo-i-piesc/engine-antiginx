@@ -7,6 +7,7 @@ import (
 	"Engine-AntiGinx/App/SiteTests"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"sort"
 	"strings"
@@ -64,7 +65,7 @@ func (s Scanner) Scan(baseUrl string, probes []Probe) ListingAnalysis {
 
 	// A probe is found when the directory was reachable; only some of those are listings
 	reached := SiteTests.ProbeAll(probes, s.MaxConcurrency, func(probe Probe) (*DirectoryListing, bool) {
-		body, reachable := s.fetch(client, baseUrl+probe.Path)
+		body, reachable := s.fetch(client, baseUrl, probe.Path)
 		if !reachable {
 			return nil, false
 		}
@@ -104,11 +105,12 @@ func (s Scanner) Scan(baseUrl string, probes []Probe) ListingAnalysis {
 	return analysis
 }
 
-// fetch requests one directory and returns its body when it answered 200 with a document a
-// listing could be in.
-func (s Scanner) fetch(client *http.Client, target string) (string, bool) {
-	page, err := SiteTests.Fetch(client, target, s.MaxBodyBytes)
-	if err != nil || page.Status != http.StatusOK {
+// fetch requests one directory and returns its body when the directory itself answered 200
+// with a document a listing could be in. A redirect elsewhere, to another directory or another
+// host, is not this directory answering, so it is not reachable.
+func (s Scanner) fetch(client *http.Client, baseUrl string, directory string) (string, bool) {
+	page, err := SiteTests.Fetch(client, baseUrl+directory, s.MaxBodyBytes)
+	if err != nil || page.Status != http.StatusOK || !sameDirectory(page.URL, baseUrl, directory) {
 		return "", false
 	}
 	contentType := strings.ToLower(page.Header.Get("Content-Type"))
@@ -116,6 +118,20 @@ func (s Scanner) fetch(client *http.Client, target string) (string, bool) {
 		return "", false
 	}
 	return string(page.Body), true
+}
+
+// sameDirectory reports whether the address that answered is the requested directory on the
+// target: a switch to https or to or from the www. host is still the target, any other host
+// or path is not.
+func sameDirectory(answered *url.URL, baseUrl string, directory string) bool {
+	requested, err := url.Parse(baseUrl)
+	if answered == nil || err != nil {
+		return false
+	}
+	host := func(address *url.URL) string {
+		return strings.TrimPrefix(strings.ToLower(address.Hostname()), "www.")
+	}
+	return host(answered) == host(requested) && answered.Path == directory
 }
 
 // Detect returns the server whose listing signature the body matches, if any.

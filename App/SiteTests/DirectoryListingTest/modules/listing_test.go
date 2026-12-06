@@ -5,6 +5,7 @@ import (
 	"Engine-AntiGinx/App/SiteTests"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -150,5 +151,30 @@ func TestEvaluateThreat(t *testing.T) {
 		if got := EvaluateThreat(c.analysis); got != c.want {
 			t.Errorf("%s: graded %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// Only the requested directory answering counts; switching to https or to or from www. is still
+// the target.
+func TestSameDirectory(t *testing.T) {
+	cases := []struct {
+		answered string
+		want     bool
+	}{
+		{"http://example.com/uploads/", true},
+		{"https://example.com/uploads/", true},
+		{"https://www.example.com/uploads/", true},
+		{"https://example.com/", false},
+		{"https://example.com/login?next=/uploads/", false},
+		{"https://mirror.example.org/uploads/", false},
+	}
+	for _, c := range cases {
+		answered, _ := url.Parse(c.answered)
+		if got := sameDirectory(answered, "http://example.com", "/uploads/"); got != c.want {
+			t.Errorf("%s answering for /uploads/: got %v, want %v", c.answered, got, c.want)
+		}
+	}
+	if sameDirectory(nil, "http://example.com", "/uploads/") {
+		t.Error("no answering address counted as the directory")
 	}
 }

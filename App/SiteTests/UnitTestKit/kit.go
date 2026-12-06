@@ -91,10 +91,11 @@ var fixtureTime = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 type SiteOption func(*site)
 
 type site struct {
-	root     string
-	statuses map[string]int
-	notFound string
-	headers  map[string]http.Header
+	root      string
+	statuses  map[string]int
+	notFound  string
+	headers   map[string]http.Header
+	redirects map[string]string
 }
 
 // WithStatus makes the site answer a path with a fixed status instead of its file, the way a
@@ -107,6 +108,11 @@ func WithStatus(urlPath string, status int) SiteOption {
 // file, the way a single-page application or a catch-all route does.
 func WithSoftNotFound(fixture string) SiteOption {
 	return func(s *site) { s.notFound = fixture }
+}
+
+// WithRedirect makes the site answer a path with a 302 redirect to another path or address.
+func WithRedirect(urlPath string, location string) SiteOption {
+	return func(s *site) { s.redirects[urlPath] = location }
 }
 
 // WithHeader adds a response header to every answer for a path.
@@ -127,7 +133,7 @@ func ServeSite(t *testing.T, root string, options ...SiteOption) *httptest.Serve
 	t.Helper()
 	t.Setenv(SSRF.AllowPrivateEnv, "true")
 
-	s := &site{root: root, statuses: map[string]int{}, headers: map[string]http.Header{}}
+	s := &site{root: root, statuses: map[string]int{}, headers: map[string]http.Header{}, redirects: map[string]string{}}
 	for _, option := range options {
 		option(s)
 	}
@@ -142,6 +148,10 @@ func (s *site) serve(w http.ResponseWriter, r *http.Request) {
 		for _, value := range values {
 			w.Header().Add(name, value)
 		}
+	}
+	if location, redirected := s.redirects[r.URL.Path]; redirected {
+		http.Redirect(w, r, location, http.StatusFound)
+		return
 	}
 	if status, fixed := s.statuses[r.URL.Path]; fixed {
 		w.WriteHeader(status)

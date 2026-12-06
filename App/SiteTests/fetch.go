@@ -14,6 +14,7 @@ type FetchedPage struct {
 	Status int         // HTTP status code
 	Header http.Header // Response headers
 	Body   []byte      // At most the requested number of body bytes
+	URL    *url.URL    // Address that answered, after any redirects
 }
 
 // BaseURL is the scheme and host of a target, the origin that tests probing fixed paths
@@ -46,7 +47,10 @@ func FetchRequest(client *http.Client, request *http.Request, maxBytes int64) (F
 		}
 	}()
 
-	page := FetchedPage{Status: response.StatusCode, Header: response.Header}
+	page := FetchedPage{Status: response.StatusCode, Header: response.Header, URL: request.URL}
+	if response.Request != nil {
+		page.URL = response.Request.URL
+	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxBytes))
 	if err != nil {
 		return page, err

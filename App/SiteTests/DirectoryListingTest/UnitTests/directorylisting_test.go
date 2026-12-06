@@ -74,6 +74,21 @@ func TestUnbrowsableListingsAreIgnored(t *testing.T) {
 	UnitTestKit.Expect(t, download, SiteTests.None, "No directory listing found")
 }
 
+// A directory that redirects elsewhere did not answer itself, so the listing it lands on is not
+// its listing: not one in a sensitive directory, and not one on the target at all when it is
+// on another host.
+func TestRedirectedProbesAreNotListings(t *testing.T) {
+	// /backup/ redirects to the ordinary /css/ listing, which stays Medium
+	moved := run(t, "widespread", "/", UnitTestKit.WithRedirect("/backup/", "/css/"))
+	UnitTestKit.Expect(t, moved, SiteTests.Medium, "3 of 36 probed directories")
+
+	// /downloads/ redirects to a mirror on another host that lists its root
+	mirror := UnitTestKit.ServeSite(t, filepath.Join("sites", "apache_root"))
+	elsewhere := run(t, "clean", "/", UnitTestKit.WithRedirect("/downloads/", mirror.URL+"/"))
+	UnitTestKit.Expect(t, elsewhere, SiteTests.None, "No directory listing found")
+
+}
+
 func TestDirectoryListingMetadata(t *testing.T) {
 	result := run(t, "widespread_sensitive", "/")
 	if result.Certainty != 95 {
