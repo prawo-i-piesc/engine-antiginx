@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -101,7 +102,7 @@ func New() *SiteTests.PreResponseTest {
 func evaluateDNSIndicators(metadata DNSReputationMetadata) []DNSIndicator {
 	indicators := []DNSIndicator{}
 	indicators = append(indicators, evaluateRegistrationIndicators(metadata.Registration)...)
-	indicators = append(indicators, evaluateResolutionIndicators(metadata.Resolution)...)
+	indicators = append(indicators, evaluateResolutionIndicators(metadata.Resolution, metadata.Registration)...)
 	indicators = append(indicators, evaluateMailIndicators(metadata.Resolution, metadata.MailAuthentication)...)
 	indicators = append(indicators, evaluateNetworkIndicators(metadata.Networks)...)
 	indicators = append(indicators, evaluateJurisdictionIndicators(metadata)...)
@@ -113,7 +114,7 @@ func evaluateDNSIndicators(metadata DNSReputationMetadata) []DNSIndicator {
 }
 
 // evaluateRegistrationIndicators reads the registration record for the two properties that
-// matter most about a phishing domain: how new it is, and how new its holder is.
+// matter most about a phishing domain: how new it is, and how recently it was transferred.
 func evaluateRegistrationIndicators(registration DomainRegistrationInfo) []DNSIndicator {
 	indicators := []DNSIndicator{}
 
@@ -155,7 +156,7 @@ func evaluateRegistrationIndicators(registration DomainRegistrationInfo) []DNSIn
 	if registration.AgeDays >= youngRegistrationDays && registration.TenureDays >= 0 && registration.TenureDays < recentTransferDays {
 		indicators = append(indicators, DNSIndicator{
 			Code:     "domain-changed-holder-recently",
-			Detail:   fmt.Sprintf("the domain is %d day(s) old but changed holder %d day(s) ago, the pattern of an aged domain acquired for its reputation", registration.AgeDays, registration.TenureDays),
+			Detail:   fmt.Sprintf("the domain is %d day(s) old but was transferred %d day(s) ago, the pattern of an aged domain acquired for its reputation", registration.AgeDays, registration.TenureDays),
 			Severity: SiteTests.Medium,
 		})
 	}
@@ -230,7 +231,7 @@ func suspendedStatuses(statuses []string) []string {
 }
 
 // evaluateResolutionIndicators reads what the zone says about how the site is published.
-func evaluateResolutionIndicators(resolution DomainResolutionInfo) []DNSIndicator {
+func evaluateResolutionIndicators(resolution DomainResolutionInfo, registration DomainRegistrationInfo) []DNSIndicator {
 	indicators := []DNSIndicator{}
 
 	switch resolution.HostingServiceKind {
@@ -287,7 +288,19 @@ func evaluateResolutionIndicators(resolution DomainResolutionInfo) []DNSIndicato
 		})
 	}
 
-	if !resolution.Resolved {
+	// A lapsed or suspended registration is why its name stops resolving, so the two are one
+	// fact, already graded by the registration indicator, and must not escalate the verdict
+	// together
+	lapsed := registration.DaysUntilExpiry < 0 && registration.Expires != nil
+	suspended := len(suspendedStatuses(registration.Statuses)) > 0
+	switch {
+	case resolution.LookupFailed:
+		detail := "the DNS gave no answer for the hostname, so how it resolves is unknown"
+		if resolution.LookupError != "" {
+			detail += " (" + resolution.LookupError + ")"
+		}
+		indicators = append(indicators, DNSIndicator{Code: "dns-data-unavailable", Detail: detail, Severity: SiteTests.Info})
+	case !resolution.Resolved && !lapsed && !suspended:
 		detail := "the hostname does not resolve to any address"
 		if resolution.LookupError != "" {
 			detail += " (" + resolution.LookupError + ")"
@@ -317,13 +330,18 @@ func evaluateMailIndicators(resolution DomainResolutionInfo, mail MailAuthentica
 		return indicators
 	}
 
+	// A record whose lookup got no answer was not observed missing
+	spfKnown := !slices.Contains(mail.Unanswered, "SPF")
+	dmarcKnown := !slices.Contains(mail.Unanswered, "DMARC")
+	mxKnown := !slices.Contains(mail.Unanswered, "MX")
+
 	if mail.SPFAllowsAnySender {
 		indicators = append(indicators, DNSIndicator{
 			Code:     "spf-authorises-any-sender",
 			Detail:   "the SPF record ends in a catch-all that authorises every sender, leaving the domain as spoofable as one with no record while appearing configured",
 			Severity: SiteTests.Medium,
 		})
-	} else if !mail.SPFPresent {
+	} else if !mail.SPFPresent && spfKnown {
 		indicators = append(indicators, DNSIndicator{
 			Code:     "no-spf-policy",
 			Detail:   "the domain publishes no SPF record, so anyone can send mail claiming to come from it",
@@ -331,7 +349,7 @@ func evaluateMailIndicators(resolution DomainResolutionInfo, mail MailAuthentica
 		})
 	}
 
-	if !mail.DMARCPresent {
+	if !mail.DMARCPresent && dmarcKnown {
 		indicators = append(indicators, DNSIndicator{
 			Code:     "no-dmarc-policy",
 			Detail:   "the domain publishes no DMARC record, so nothing instructs receivers to reject mail that forges it",
@@ -345,7 +363,7 @@ func evaluateMailIndicators(resolution DomainResolutionInfo, mail MailAuthentica
 		})
 	}
 
-	if !mail.MailExchangersPresent {
+	if !mail.MailExchangersPresent && mxKnown {
 		indicators = append(indicators, DNSIndicator{
 			Code:     "no-mail-exchangers",
 			Detail:   "the domain publishes no mail exchanger, so it was never set up to receive mail",
@@ -367,24 +385,21 @@ func evaluateNetworkIndicators(networks []AddressNetworkInfo) []DNSIndicator {
 	inspected := 0
 	withoutReverseName := 0
 	organizations := map[string]bool{}
+	// Several addresses of one kind are one observation about where the site is hosted, so
+	// each kind is reported once whatever the number of addresses, and cannot escalate the
+	// verdict on its own
+	nonPublic := []string{}
+	accessNetwork := []string{}
 
 	for _, network := range networks {
 		if !network.Public {
-			indicators = append(indicators, DNSIndicator{
-				Code:     "non-public-address",
-				Detail:   fmt.Sprintf("the hostname resolves to %s, an address in the %s that no visitor on the internet can reach", network.Address, network.Scope),
-				Severity: SiteTests.High,
-			})
+			nonPublic = append(nonPublic, fmt.Sprintf("%s, an address in the %s", network.Address, network.Scope))
 			continue
 		}
 
 		inspected++
 		if network.DynamicReverseName {
-			indicators = append(indicators, DNSIndicator{
-				Code:     "address-in-access-network",
-				Detail:   fmt.Sprintf("%s names itself %s, the naming convention access providers use for dynamically assigned consumer addresses rather than for hosting", network.Address, strings.Join(network.ReverseNames, ", ")),
-				Severity: SiteTests.Medium,
-			})
+			accessNetwork = append(accessNetwork, fmt.Sprintf("%s names itself %s", network.Address, strings.Join(network.ReverseNames, ", ")))
 		}
 		if len(network.ReverseNames) == 0 {
 			withoutReverseName++
@@ -399,6 +414,21 @@ func evaluateNetworkIndicators(networks []AddressNetworkInfo) []DNSIndicator {
 				Severity: SiteTests.Info,
 			})
 		}
+	}
+
+	if len(nonPublic) > 0 {
+		indicators = append(indicators, DNSIndicator{
+			Code:     "non-public-address",
+			Detail:   fmt.Sprintf("the hostname resolves to %s, which no visitor on the internet can reach", strings.Join(nonPublic, "; ")),
+			Severity: SiteTests.High,
+		})
+	}
+	if len(accessNetwork) > 0 {
+		indicators = append(indicators, DNSIndicator{
+			Code:     "address-in-access-network",
+			Detail:   fmt.Sprintf("%s, the naming convention access providers use for dynamically assigned consumer addresses rather than for hosting", strings.Join(accessNetwork, "; ")),
+			Severity: SiteTests.Medium,
+		})
 	}
 
 	if inspected > 0 && withoutReverseName == inspected {
@@ -470,11 +500,12 @@ func evaluateDNSReputationThreatLevel(indicators []DNSIndicator) SiteTests.Threa
 
 // evaluateDNSReputationCertainty reports how much confidence the verdict deserves.
 func evaluateDNSReputationCertainty(metadata DNSReputationMetadata) int {
+	// The DNS saying a name does not exist is an answer; only no answer at all is a gap
 	gaps := 0
 	if !metadata.Registration.Resolved {
 		gaps++
 	}
-	if !metadata.Resolution.Resolved {
+	if metadata.Resolution.LookupFailed {
 		gaps++
 	}
 
@@ -530,8 +561,10 @@ func describeRegistration(metadata DNSReputationMetadata) string {
 	if registration.Registered != nil {
 		sentence += fmt.Sprintf(", was created on %s (%d day(s) ago)", registration.Registered.Format("2006-01-02"), registration.AgeDays)
 	}
-	if registration.TenureDays >= 0 {
-		sentence += fmt.Sprintf(" and has been held by its current holder for %d day(s)", registration.TenureDays)
+	if registration.Transferred != nil {
+		sentence += fmt.Sprintf(" and was last transferred %d day(s) ago", registration.TenureDays)
+	} else if registration.Registered != nil {
+		sentence += " and has no transfer on record"
 	}
 	if registration.Expires != nil {
 		sentence += fmt.Sprintf(", with the current registration period running until %s", registration.Expires.Format("2006-01-02"))

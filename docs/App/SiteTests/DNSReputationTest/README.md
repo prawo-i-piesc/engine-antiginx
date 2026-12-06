@@ -2,7 +2,7 @@
 
 Answers the questions the domain registration system and the DNS can answer about a target
 before a single byte of its page is trusted: where the domain was registered, when, how
-long it has been held by its current holder, what it resolves to and who operates those
+recently it was transferred, what it resolves to and who operates those
 addresses.
 
 The test exists because a phishing site is usually young infrastructure wearing an old
@@ -30,8 +30,11 @@ go run ./App/main.go test --target example.com --tests dns-reputation
 - Registration date and the domain's age
 - The current registration period and when it expires
 - EPP status codes, including the ones that mean a registry has taken the domain out of service
-- **How long the domain has been held by its current holder**, derived from the registry's
-  transfer event — which separates an aged domain from an aged domain that changed hands last month
+- **When the domain was last transferred**, from the registry's transfer event — which
+  separates an aged domain from an aged domain that changed hands last month. Registries log
+  a move to another registrar as this event, which is how a sold domain usually moves; a sale
+  that stays with the same registrar is not logged, so a recent transfer is evidence of a
+  change of holder rather than proof of one, and its absence proves nothing
 
 **Resolution**, over ordinary DNS:
 
@@ -78,8 +81,13 @@ Three sources are queried, two of them concurrently because neither feeds the ot
    lookup.
 
 Every lookup is bounded by its own timeout and every failure is recorded in the metadata
-rather than propagated. A target scanned from a machine with no outbound access still gets
-its DNS analysis, only with lower confidence. Nothing in this test panics.
+rather than propagated. A lookup that gets no answer at all — a timeout, an unreachable
+resolver — is kept apart from the DNS answering that a name or record does not exist: only
+the latter is evidence. A hostname that gets no answer is reported as `dns-data-unavailable`
+(Info), not as a name that does not resolve, and a mail record whose lookup got no answer is
+listed in `Unanswered` instead of being reported missing. A target scanned from a machine
+with no outbound access therefore gets Info with lower confidence, not a finding. Nothing in
+this test panics.
 
 ## How the verdict is reached
 
@@ -96,13 +104,18 @@ phishing page.
 | **None** | Registration and DNS look like those of an established, used domain |
 | **Info** | Only informational observations, or registration data was unavailable |
 | **Low** | Weak indicators — a young domain, a missing mail policy, a free hosting platform |
-| **Medium** | Free or anonymous infrastructure, a wildcard zone, a recent change of holder |
+| **Medium** | Free or anonymous infrastructure, a wildcard zone, a recent transfer of an aged domain |
 | **High** | Very recent registration, a suspended registration, an ephemeral tunnel hostname, or an address that is non-routable or in consumer space |
 | **Critical** | A High indicator coinciding with further independent Medium evidence — the shape of a complete phishing deployment rather than one anomaly |
 
+Indicators are kept independent, so one fact cannot escalate the verdict by itself:
+addresses of one kind — non-public, or in consumer access networks — are one indicator
+however many of them the hostname resolves to, and a name that stops resolving because its
+registration expired or was suspended is graded by the registration indicator alone.
+
 Confidence follows how much evidence could be gathered: 100% when both sources answered and
 found nothing, 90% when the verdict is derived from what they said, 75% when one source was
-unreachable, 55% when neither was.
+unreachable, 55% when neither was. The DNS saying the name does not exist counts as an answer.
 
 ## What it reports
 
@@ -110,8 +123,8 @@ unreachable, 55% when neither was.
 |---|---|
 | `Host`, `RegistrableDomain` | What was analysed, and the domain the registry queries were made for |
 | `Registration` | `Registrar`, `RegistrarCountry`, `RegistrantCountry`, `Registered`, `Expires`, `LastChanged`, `Transferred`, `Statuses`, `Nameservers`, `DNSSECSigned`, and the derived `AgeDays`, `TenureDays`, `LastChangedDaysAgo`, `DaysUntilExpiry`, `RegistrationPeriodDays` |
-| `Resolution` | `IPv4Addresses`, `IPv6Addresses`, `CanonicalName`, `Nameservers`, `MailExchangers`, `WildcardDNS`, `HostingService`, `HostingServiceKind` |
-| `MailAuthentication` | `SPFRecord`, `SPFAllowsAnySender`, `DMARCRecord`, `DMARCPolicy`, `MailExchangersPresent` |
+| `Resolution` | `Resolved`, `LookupFailed`, `IPv4Addresses`, `IPv6Addresses`, `CanonicalName`, `Nameservers`, `MailExchangers`, `WildcardDNS`, `HostingService`, `HostingServiceKind` |
+| `MailAuthentication` | `SPFRecord`, `SPFAllowsAnySender`, `DMARCRecord`, `DMARCPolicy`, `MailExchangersPresent`, `Unanswered` (records whose lookup got no answer) |
 | `Networks[]` | Per address: `Public`, `Scope`, `Network`, `Organization`, `Country`, `AllocationType`, `AbusePublished`, `ReverseNames`, `DynamicReverseName` |
 | `Indicators[]` | Every observation, as `Code`, `Detail` and `Severity`, most severe first |
 
@@ -129,6 +142,8 @@ lookup can never be read as "registered today".
 | `modules/rdap.go` | RDAP wire format decoding, including the jCard contact encoding |
 | `modules/naming.go` | Classifying hostnames, nameservers and addresses against the datasets |
 | `modules/naming_test.go` | Unit tests for platform suffix matching and access-network name markers |
+| `core_test.go` | Unit tests of the judgement: unanswered lookups, addresses counted once, mail records not observed |
+| `UnitTests/` | End-to-end tests against a stand-in RDAP service and names under `.invalid` and `localhost` |
 
 ## Notes
 

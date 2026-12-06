@@ -97,7 +97,9 @@ func indicatorCodes(metadata DNSReputationTest.DNSReputationMetadata) []string {
 
 // Every target here is a name under the reserved .invalid top level domain, which never
 // resolves, so each also carries the hostname-does-not-resolve observation (Medium). The
-// registration record then decides whether the verdict stays at Medium or is escalated.
+// registration record then decides whether the verdict stays at Medium or is escalated. An
+// expired or suspended registration is why a name stops resolving, so there the two are one
+// fact and the resolution observation is left out.
 func TestRegistrationRecords(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -117,21 +119,21 @@ func TestRegistrationRecords(t *testing.T) {
 			[]string{"registered 200 day(s) ago, which is young"}},
 		{"long established", "established.invalid", SiteTests.Medium,
 			[]string{"hostname-does-not-resolve"},
-			[]string{"The domain established.invalid is registered through Example Registrar, Inc. (US), was created on", "(3650 day(s) ago)", "held by its current holder for 3650 day(s)"}},
+			[]string{"The domain established.invalid is registered through Example Registrar, Inc. (US), was created on", "(3650 day(s) ago)", "(3650 day(s) ago) and has no transfer on record"}},
 		{"established but changed holder recently", "transferred.invalid", SiteTests.High,
 			[]string{"domain-changed-holder-recently", "hostname-does-not-resolve"},
-			[]string{"is 3650 day(s) old but changed holder 20 day(s) ago"}},
+			[]string{"is 3650 day(s) old but was transferred 20 day(s) ago"}},
 		{"established but record modified recently", "modified.invalid", SiteTests.Medium,
 			[]string{"hostname-does-not-resolve", "registration-recently-modified"},
 			[]string{"was modified 3 day(s) ago"}},
-		{"registration expired", "expired.invalid", SiteTests.High,
-			[]string{"hostname-does-not-resolve", "registration-expired"},
+		{"registration expired", "expired.invalid", SiteTests.Medium,
+			[]string{"registration-expired"},
 			[]string{"can be re-registered by anyone"}},
 		{"registration expires soon", "expiring.invalid", SiteTests.Medium,
 			[]string{"hostname-does-not-resolve", "registration-expires-soon"},
 			[]string{"is not being held for the long term"}},
-		{"suspended by the registry", "suspended.invalid", SiteTests.Critical,
-			[]string{"hostname-does-not-resolve", "registration-recently-modified", "registration-suspended"},
+		{"suspended by the registry", "suspended.invalid", SiteTests.High,
+			[]string{"registration-recently-modified", "registration-suspended"},
 			[]string{"under status client hold, server hold"}},
 		{"registration date withheld", "undated.invalid", SiteTests.Medium,
 			[]string{"hostname-does-not-resolve", "registration-date-withheld"},
@@ -184,26 +186,30 @@ func TestRegistrationMetadata(t *testing.T) {
 	if registration.AgeDays != 3650 {
 		t.Errorf("age %d days, want 3650", registration.AgeDays)
 	}
-	// The registration record answered, the DNS did not
-	if result.Certainty != 75 {
-		t.Errorf("certainty %d, want 75 with one source missing", result.Certainty)
+	// Both answered: the registry with the record, the DNS by saying the name does not exist
+	if result.Certainty != 90 {
+		t.Errorf("certainty %d, want 90 with both sources answering", result.Certainty)
+	}
+	if metadata.Resolution.LookupFailed {
+		t.Error("a name the DNS says does not exist reported as a failed lookup")
 	}
 }
 
-func TestNeitherSourceAnswers(t *testing.T) {
+// A name that does not exist is an answer from the DNS, so only the registration is missing.
+func TestRegistrationMissingForNonexistentName(t *testing.T) {
 	serveRDAP(t)
 
 	result := UnitTestKit.RunTarget(t, DNSReputationTest.New(), "https://unknown.invalid/")
-	if result.Certainty != 55 {
-		t.Errorf("certainty %d, want 55 with both sources missing", result.Certainty)
+	if result.Certainty != 75 {
+		t.Errorf("certainty %d, want 75 with one source missing", result.Certainty)
 	}
 }
 
 // localhost resolves from the hosts file to loopback, and every name under it does too (RFC
 // 6761), so it is never reported as a wildcard zone. What remains is the loopback address and
 // the absent mail policy of a name that was never meant to carry mail. The hosts file decides
-// whether localhost also has the IPv6 loopback address: each address is its own High
-// observation, and two of them escalate the verdict to Critical.
+// whether localhost also has the IPv6 loopback address; either way the loopback addresses are
+// one High observation, so the verdict is High.
 func TestLoopbackTarget(t *testing.T) {
 	serveRDAP(t)
 
@@ -224,20 +230,13 @@ func TestLoopbackTarget(t *testing.T) {
 		}
 	}
 
-	want := []string{"no-dmarc-policy", "no-mail-exchangers", "no-spf-policy"}
-	for range metadata.Networks {
-		want = append(want, "non-public-address")
-	}
+	want := []string{"no-dmarc-policy", "no-mail-exchangers", "no-spf-policy", "non-public-address"}
 	slices.Sort(want)
 	if codes := indicatorCodes(metadata); !slices.Equal(codes, want) {
 		t.Errorf("indicators %v, want %v", codes, want)
 	}
 
-	level := SiteTests.High
-	if len(metadata.Networks) == 2 {
-		level = SiteTests.Critical
-	}
-	UnitTestKit.Expect(t, result, level,
+	UnitTestKit.Expect(t, result, SiteTests.High,
 		"The domain localhost is registered through Example Registrar, Inc. (US)", "(3650 day(s) ago)",
 		"It resolves to", "the hostname resolves to 127.0.0.1, an address in the loopback address")
 	if result.Certainty != 90 {

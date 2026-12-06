@@ -69,6 +69,7 @@ type DomainRegistrationInfo struct {
 // DomainResolutionInfo holds what the DNS says about the analysed hostname.
 type DomainResolutionInfo struct {
 	Resolved            bool     `json:"Resolved"`
+	LookupFailed        bool     `json:"LookupFailed"` // No answer at all, as opposed to the DNS saying the name does not exist
 	LookupError         string   `json:"LookupError"`
 	IPv4Addresses       []string `json:"IPv4Addresses"`
 	IPv6Addresses       []string `json:"IPv6Addresses"`
@@ -91,6 +92,9 @@ type MailAuthenticationInfo struct {
 	DMARCPresent          bool   `json:"DMARCPresent"`
 	DMARCPolicy           string `json:"DMARCPolicy"`
 	MailExchangersPresent bool   `json:"MailExchangersPresent"`
+	// Records whose lookup got no answer, so their absence is unknown rather than observed:
+	// any of SPF, DMARC and MX
+	Unanswered []string `json:"Unanswered"`
 }
 
 // AddressNetworkInfo describes one resolved address and the network it belongs to.
@@ -285,6 +289,9 @@ func (c *Collector) lookupZone(host string, domain string) (DomainResolutionInfo
 		zoneRecords []string
 		dmarcRecord []string
 		wildcard    bool
+		exchangeErr error
+		zoneErr     error
+		dmarcErr    error
 	)
 
 	var wg sync.WaitGroup
@@ -303,15 +310,15 @@ func (c *Collector) lookupZone(host string, domain string) (DomainResolutionInfo
 	}()
 	go func() {
 		defer wg.Done()
-		exchangers, _ = c.Resolver.LookupMX(ctx, domain)
+		exchangers, exchangeErr = c.Resolver.LookupMX(ctx, domain)
 	}()
 	go func() {
 		defer wg.Done()
-		zoneRecords, _ = c.Resolver.LookupTXT(ctx, domain)
+		zoneRecords, zoneErr = c.Resolver.LookupTXT(ctx, domain)
 	}()
 	go func() {
 		defer wg.Done()
-		dmarcRecord, _ = c.Resolver.LookupTXT(ctx, "_dmarc."+domain)
+		dmarcRecord, dmarcErr = c.Resolver.LookupTXT(ctx, "_dmarc."+domain)
 	}()
 	go func() {
 		defer wg.Done()
@@ -337,6 +344,7 @@ func (c *Collector) lookupZone(host string, domain string) (DomainResolutionInfo
 		resolution.IPv6Addresses = append(resolution.IPv6Addresses, address.IP.String())
 	}
 	resolution.Resolved = len(addresses) > 0
+	resolution.LookupFailed = !resolution.Resolved && !answered(addressErr)
 	sort.Strings(resolution.IPv4Addresses)
 	sort.Strings(resolution.IPv6Addresses)
 
@@ -370,8 +378,23 @@ func (c *Collector) lookupZone(host string, domain string) (DomainResolutionInfo
 	mail.DMARCRecord = findDMARCRecord(dmarcRecord)
 	mail.DMARCPresent = mail.DMARCRecord != ""
 	mail.DMARCPolicy = dmarcPolicy(mail.DMARCRecord)
+	mail.Unanswered = []string{}
+	for record, err := range map[string]error{"DMARC": dmarcErr, "MX": exchangeErr, "SPF": zoneErr} {
+		if !answered(err) {
+			mail.Unanswered = append(mail.Unanswered, record)
+		}
+	}
+	sort.Strings(mail.Unanswered)
 
 	return resolution, mail
+}
+
+// answered reports whether a lookup got an answer from the DNS: a record, or the statement that
+// the name or record does not exist. A timeout or an unreachable resolver is no answer, and
+// says nothing about the zone.
+func answered(err error) bool {
+	var dnsErr *net.DNSError
+	return err == nil || (errors.As(err, &dnsErr) && dnsErr.IsNotFound)
 }
 
 // probeWildcard reports whether the zone answers for a name nobody ever configured. It shares

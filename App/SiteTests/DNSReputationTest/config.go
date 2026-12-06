@@ -6,7 +6,7 @@ import "time"
 const (
 	TestId          = "dns-reputation"
 	TestName        = "DNS and Domain Registration Analysis"
-	TestDescription = "Analyses where and when the domain was registered, how long it has been held by its current holder, which networks it resolves into and how the zone, its mail policy and those networks are configured"
+	TestDescription = "Analyses where and when the domain was registered, when it was last transferred, which networks it resolves into and how the zone, its mail policy and those networks are configured"
 	TestCategory    = "Phishing"
 )
 
@@ -24,7 +24,7 @@ const (
 	freshRegistrationDays   = 30  // Registered within the last month
 	recentRegistrationDays  = 90  // Registered within the last quarter
 	youngRegistrationDays   = 365 // Registered within the last year
-	recentTransferDays      = 60  // Changed holder within the last two months
+	recentTransferDays      = 60  // Transferred within the last two months
 	recentModificationDays  = 14  // Registration record modified within the last fortnight
 	expiringSoonDays        = 30  // Registration lapses within the next month
 	minimumRegistrationDays = 366 // Bought for the shortest period a registry sells
