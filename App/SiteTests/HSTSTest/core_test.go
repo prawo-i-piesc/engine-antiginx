@@ -3,6 +3,7 @@ package HSTSTest
 import (
 	"Engine-AntiGinx/App/SiteTests"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -30,6 +31,13 @@ func TestHSTSGrading(t *testing.T) {
 		{"includeSubDomains", SiteTests.Low, "missing or invalid max-age"},
 		{"max-age=abc; preload", SiteTests.Low, "missing or invalid max-age"},
 		{"MAX-AGE=63072000; INCLUDESUBDOMAINS", SiteTests.Info, "2 years max-age"},
+		// RFC 6797 allows a quoted value and whitespace around the directives
+		{`max-age="31536000" ; includeSubDomains ; preload`, SiteTests.None, "Excellent"},
+		// Directives are whole names, not words found anywhere in the header
+		{"max-age=31536000; includeSubDomains; x-preloaded", SiteTests.Info, "Good security configuration"},
+		// A repeated directive makes the header invalid, and browsers ignore it
+		{"max-age=31536000; includeSubDomains; preload; max-age=60", SiteTests.Low, "repeats the max-age directive"},
+		{"max-age=0", SiteTests.Low, "missing or invalid max-age"},
 	}
 	for _, c := range cases {
 		result := run(c.value)
@@ -49,5 +57,21 @@ func TestMissingHeaderIsCertain(t *testing.T) {
 	}
 	if present := run("max-age=60"); present.Certainty != Certainty {
 		t.Errorf("present header reported certainty %d, want %d", present.Certainty, Certainty)
+	}
+}
+
+// Browsers ignore the header on a page served over plain HTTP (RFC 6797 section 8.1).
+func TestHeaderOverHTTPIsIgnored(t *testing.T) {
+	for scheme, want := range map[string]SiteTests.ThreatLevel{"https": SiteTests.None, "http": SiteTests.Low} {
+		address, _ := url.Parse(scheme + "://example.com/")
+		header := http.Header{}
+		header.Set("Strict-Transport-Security", "max-age=63072000; includeSubDomains; preload")
+		result := New().RunTest(SiteTests.ResponseTestParams{Response: &http.Response{Header: header, Request: &http.Request{URL: address}}})
+		if result.ThreatLevel != want {
+			t.Errorf("header over %s graded %v, want %v", scheme, result.ThreatLevel, want)
+		}
+		if ignored := result.Metadata.(HSTSAnalysis).IgnoredOverHTTP; ignored != (scheme == "http") {
+			t.Errorf("header over %s reported ignored=%v", scheme, ignored)
+		}
 	}
 }

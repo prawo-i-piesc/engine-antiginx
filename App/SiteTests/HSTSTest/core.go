@@ -28,8 +28,26 @@ func New() *SiteTests.ResponseTest {
 		Name:        TestName,
 		Description: TestDescription,
 		Category:    TestCategory,
-		RunTest:     check.Run,
+		RunTest:     runTest,
 	}
+}
+
+// runTest grades the header, except that a browser ignores one received over plain HTTP (RFC 6797
+// section 8.1): only a page served over HTTPS can turn HSTS on, so a header on an HTTP page
+// protects nothing however it is configured.
+func runTest(params SiteTests.ResponseTestParams) SiteTests.TestResult {
+	result := check.Run(params)
+	analysis, present := result.Metadata.(HSTSAnalysis)
+	request := params.Response.Request
+	if !present || request == nil || request.URL == nil || request.URL.Scheme != "http" {
+		return result
+	}
+	analysis.IgnoredOverHTTP = true
+	result.Metadata = analysis
+	result.Certainty = 100
+	result.ThreatLevel = SiteTests.Low
+	result.Description = ignoredOverHTTPDescription
+	return result
 }
 
 // HSTSAnalysis is what the Strict-Transport-Security header declares, reported as the
@@ -37,50 +55,50 @@ func New() *SiteTests.ResponseTest {
 // Fields are in the alphabetical order of their JSON names, the order the metadata map this
 // replaced was serialized in, so reports keep the same shape.
 type HSTSAnalysis struct {
-	Directives        []string `json:"directives"`         // The optional directives present, in canonical spelling
-	IncludeSubdomains bool     `json:"include_subdomains"` // Whether includeSubDomains is set
-	MaxAge            int      `json:"max_age"`            // The max-age in seconds, 0 when missing or invalid
-	Preload           bool     `json:"preload"`            // Whether preload is set
+	Directives          []string `json:"directives"`           // The optional directives present, in canonical spelling
+	DuplicateDirectives []string `json:"duplicate_directives"` // Directives given more than once, which make browsers ignore the header
+	IgnoredOverHTTP     bool     `json:"ignored_over_http"`    // The header came over plain HTTP, where browsers ignore it
+	IncludeSubdomains   bool     `json:"include_subdomains"`   // Whether includeSubDomains is set
+	MaxAge              int      `json:"max_age"`              // The max-age in seconds, 0 when missing or invalid
+	Preload             bool     `json:"preload"`              // Whether preload is set
 }
 
-// analyzeHSTSHeader parses the Strict-Transport-Security header value and extracts
-// configuration directives into an analysis.
+// analyzeHSTSHeader parses the Strict-Transport-Security header the way RFC 6797 section 6.1
+// defines it: directives separated by semicolons, names compared case-insensitively, a value
+// that may be quoted, and every directive at most once.
 func analyzeHSTSHeader(hstsHeader string) HSTSAnalysis {
-	metadata := HSTSAnalysis{Directives: []string{}}
+	metadata := HSTSAnalysis{Directives: []string{}, DuplicateDirectives: []string{}}
 
-	// Convert to lowercase for case-insensitive parsing
-	headerLower := strings.ToLower(hstsHeader)
+	seen := map[string]bool{}
+	for _, directive := range SiteTests.SplitHeaderList(hstsHeader, ";") {
+		name, value, _ := strings.Cut(directive, "=")
+		name = strings.ToLower(strings.TrimSpace(name))
+		if seen[name] {
+			metadata.DuplicateDirectives = append(metadata.DuplicateDirectives, name)
+			continue
+		}
+		seen[name] = true
 
-	// Check for includeSubDomains directive
-	if strings.Contains(headerLower, "includesubdomains") {
-		metadata.IncludeSubdomains = true
-		metadata.Directives = append(metadata.Directives, "includeSubDomains")
+		switch name {
+		case "max-age":
+			metadata.MaxAge = parseMaxAge(value)
+		case "includesubdomains":
+			metadata.IncludeSubdomains = true
+			metadata.Directives = append(metadata.Directives, "includeSubDomains")
+		case "preload":
+			metadata.Preload = true
+			metadata.Directives = append(metadata.Directives, "preload")
+		}
 	}
-
-	// Check for preload directive
-	if strings.Contains(headerLower, "preload") {
-		metadata.Preload = true
-		metadata.Directives = append(metadata.Directives, "preload")
-	}
-
-	// Extract max-age value
-	if maxAge := extractMaxAge(hstsHeader); maxAge > 0 {
-		metadata.MaxAge = maxAge
-	}
-
 	return metadata
 }
 
-// extractMaxAge extracts and parses the max-age directive value from the HSTS header.
-func extractMaxAge(hstsHeader string) int {
-	for _, part := range SiteTests.SplitHeaderList(hstsHeader, ";") {
-		partLower := strings.ToLower(part)
-		if strings.HasPrefix(partLower, "max-age=") {
-			maxAgeStr := strings.TrimPrefix(partLower, "max-age=")
-			if maxAge, err := strconv.Atoi(maxAgeStr); err == nil {
-				return maxAge
-			}
-		}
+// parseMaxAge reads a max-age value, plain or quoted, returning 0 when it is not a positive
+// number of seconds.
+func parseMaxAge(value string) int {
+	value = strings.Trim(strings.TrimSpace(value), `"`)
+	if maxAge, err := strconv.Atoi(value); err == nil && maxAge > 0 {
+		return maxAge
 	}
 	return 0
 }
@@ -88,6 +106,11 @@ func extractMaxAge(hstsHeader string) int {
 // evaluateHSTSThreatLevel determines the security threat level based on HSTS configuration
 // quality.
 func evaluateHSTSThreatLevel(metadata HSTSAnalysis) SiteTests.ThreatLevel {
+	// A header repeating a directive is invalid, and browsers ignore it entirely
+	if len(metadata.DuplicateDirectives) > 0 {
+		return SiteTests.Low
+	}
+
 	maxAge := metadata.MaxAge
 	includeSubdomains := metadata.IncludeSubdomains
 	preload := metadata.Preload
@@ -123,6 +146,9 @@ func generateHSTSDescription(metadata HSTSAnalysis) string {
 	preload := metadata.Preload
 	directives := metadata.Directives
 
+	if len(metadata.DuplicateDirectives) > 0 {
+		return "HSTS header repeats the " + strings.Join(metadata.DuplicateDirectives, ", ") + " directive, which makes it invalid, so browsers ignore it"
+	}
 	if maxAge == 0 {
 		return "HSTS header present but missing or invalid max-age directive"
 	}
