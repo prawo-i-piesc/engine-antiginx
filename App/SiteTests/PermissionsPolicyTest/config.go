@@ -16,7 +16,7 @@ const (
 )
 
 // missingDescription explains the verdict when the response carries no Permissions-Policy header.
-const missingDescription = "Missing Permissions-Policy header - all browser features available to page and embedded content without restrictions"
+const missingDescription = "Missing Permissions-Policy header - every browser feature stays at its default allowlist, and the site gives up none it does not need"
 
 // Certainty reported when the header is present; an absent header is always reported with
 // full certainty.

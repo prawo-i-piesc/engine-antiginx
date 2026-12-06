@@ -21,18 +21,24 @@ go run ./App/main.go test --target example.com --tests permissions-policy
 
 ## How it works
 
-1. Read `Permissions-Policy` and split it into `feature=(allowlist)` pairs.
-2. For each feature, decide whether its allowlist actually restricts anything: `()` denies
-   it outright, `(self)` limits it to the page's own origin, and `*` grants it to everything
-   the page embeds.
+1. Read every `Permissions-Policy` line, joined with commas, and parse it as a structured
+   field dictionary (RFC 9651) in `structuredfield.go`.
+2. For each feature, read its allowlist as the browser does (Permissions Policy, section
+   9.2): the token `*`, alone or in a list, grants it to every origin; `self` and quoted
+   origins such as `"https://a.example"` grant it to those origins; `()` denies it outright.
+   Other items in a list (the string `"self"`, a token such as `none`) are ignored, so
+   `("self")` and `(none)` deny like `()`. A repeated feature takes its last value, and
+   parameters such as `;report-to=endpoint` do not change the allowlist.
 3. Sort the features into restricted and allowed, and check the allowed ones against the two
    lists in `data.go`.
 4. Grade on what remains reachable, weighted by which list it came from.
 
-Only well-formed `feature=allowlist` pairs count as directives; empty parts (a trailing
-comma) and anything else are skipped. A header with no valid directive at all — for example
-the legacy Feature-Policy syntax `camera 'none'` — is ignored by browsers and graded like a
-missing header. The description calls a policy excellent only when it is graded None, and
+Browsers parse the header strictly: one syntax error anywhere — a trailing comma, an
+uppercase feature name, the legacy Feature-Policy syntax `camera 'none'` — and the whole header
+is discarded. Such a header yields no directive and is graded like a missing one. A member
+whose value is not an allowlist (`camera=none`, a bare `camera`) is ignored and not counted.
+Without a policy a feature keeps its default allowlist, which for most powerful features is
+`self`: the header does not open them to embedded frames, it lets the site give them up. The description calls a policy excellent only when it is graded None, and
 good only when it is graded Info.
 
 ## What it reports
@@ -63,6 +69,7 @@ Calibrated to OWASP ZAP alert 10063 (Permissions Policy header not set, Low); se
 |---|---|
 | `config.go` | What tunes it: identity constants, thresholds and confidence levels. |
 | `core.go` | The test itself: `New()`, the `PermissionsPolicyAnalysis` it reports as metadata, and the analyze, evaluate and describe stages it plugs into the shared `SiteTests.HeaderTest`. |
+| `structuredfield.go` | The structured field dictionary parser, strict like the browser's. |
 | `data.go` | The two feature lists the policy is graded against, split by what an unrestricted grant actually costs the visitor. |
 | `core_test.go` | Unit tests for grading and descriptions across valid, weak, invalid and missing values. |
 

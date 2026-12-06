@@ -107,7 +107,8 @@ header — HSTS, Referrer-Policy, Permissions-Policy, X-Content-Type-Options. Th
 supplies the header name, the verdict and description for when it is absent, the certainty
 for when it is present, and its own `Analyze`, `Evaluate` and `Describe` stages; `New()`
 then sets `RunTest: check.Run`. An absent header is reported with certainty 100 and no
-metadata. A test reading several headers at once, such as CrossOriginTest or XFrameTest,
+metadata. Only the first line of a repeated header is read, unless `CombineValues` is set:
+then every line is joined with commas, as a structured field such as Permissions-Policy is. A test reading several headers at once, such as CrossOriginTest or XFrameTest,
 keeps its own `RunTest`, as does CSPTest, which also reads policies from `<meta>` elements and
 from repeated headers.
 

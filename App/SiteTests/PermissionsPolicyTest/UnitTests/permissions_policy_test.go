@@ -24,8 +24,9 @@ func TestPermissionsPolicyFixtures(t *testing.T) {
 		{"two_suspicious_open.http", SiteTests.Low, []string{"Allows suspicious features: autoplay, fullscreen"}},
 		{"single_directive.http", SiteTests.Low, []string{"1 directives", "Properly restricts features: camera", "Minimal policy"}},
 		{"one_suspicious_open.http", SiteTests.Info, []string{"Allows suspicious features: fullscreen", "Good security configuration"}},
-		// The empty part after the trailing comma is not a directive
-		{"trailing_comma.http", SiteTests.Info, []string{"4 directives", "Properly restricts features: camera, microphone, geolocation, payment", "Good security configuration"}},
+		// A trailing comma is a syntax error in a structured field, so browsers drop the whole
+		// header, however sound the directives before it
+		{"trailing_comma.http", SiteTests.Low, []string{"contains no valid directives"}},
 		{"comprehensive.http", SiteTests.None, []string{"6 directives", "Properly restricts features: camera, microphone, geolocation, payment, usb, fullscreen", "Excellent security configuration"}},
 	}
 	for _, c := range cases {
@@ -58,8 +59,8 @@ func TestPermissionsPolicyMetadata(t *testing.T) {
 	}
 
 	metadata = UnitTestKit.Metadata(t, UnitTestKit.RunResponse(t, PermissionsPolicyTest.New(), "trailing_comma.http"))
-	if metadata["total_directives"] != float64(4) {
-		t.Errorf("total directives %v, want 4", metadata["total_directives"])
+	if metadata["total_directives"] != float64(0) {
+		t.Errorf("total directives %v, want 0 for a header browsers discard", metadata["total_directives"])
 	}
 
 	metadata = UnitTestKit.Metadata(t, UnitTestKit.RunResponse(t, PermissionsPolicyTest.New(), "legacy_feature_policy_syntax.http"))

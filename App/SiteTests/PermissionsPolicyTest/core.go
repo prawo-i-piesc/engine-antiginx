@@ -4,6 +4,8 @@ package PermissionsPolicyTest
 
 import (
 	"Engine-AntiGinx/App/SiteTests"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -12,6 +14,7 @@ import (
 var check = SiteTests.HeaderTest[PermissionsPolicyAnalysis]{
 	Name:               TestName,
 	Header:             "Permissions-Policy",
+	CombineValues:      true,
 	MissingLevel:       SiteTests.Low,
 	MissingDescription: missingDescription,
 	Certainty:          Certainty,
@@ -31,33 +34,45 @@ func New() *SiteTests.ResponseTest {
 	}
 }
 
-// isAllowlistRestricted determines if an allowlist value represents a restricted/safe
-// configuration.
-func isAllowlistRestricted(allowlist string) bool {
-	// Strip parentheses if present and get inner value
-	innerValue := allowlist
-	if len(innerValue) >= 2 && strings.HasPrefix(innerValue, "(") && strings.HasSuffix(innerValue, ")") {
-		innerValue = innerValue[1 : len(innerValue)-1]
-	}
-	innerValue = strings.TrimSpace(innerValue)
+// allowlist is how a directive's value grants a feature, read as the browser reads it.
+type allowlist struct {
+	valid      bool // The value has a form the policy defines; any other member is ignored
+	restricted bool // No origin beyond the page itself: () or self
+	wildcard   bool // Granted to every origin with *
+}
 
-	// Empty inner value means restricted (handles "", "()", "( )", etc.)
-	if innerValue == "" {
-		return true
-	}
-
-	// Only "self" (without additional origins) is considered restricted/safe
-	// This handles both (self) and self formats
-	// Case-insensitive comparison per web standards
-	// Per the Permissions-Policy specification, quoted "self" (i.e. `"self"`) is treated as
-	// an origin string, not as the self keyword, so ensure the value is not quoted.
-	isQuotedString := len(innerValue) >= 2 && strings.HasPrefix(innerValue, "\"") && strings.HasSuffix(innerValue, "\"")
-	if !isQuotedString && strings.EqualFold(innerValue, "self") {
-		return true
+// readAllowlist interprets a dictionary member as an allowlist (Permissions Policy, section
+// 9.2): the token * or a list containing it grants every origin, the token self or a list of
+// self and origin strings grants those origins. Inside a list, items of any other kind, such
+// as the string "self" or the token none, are ignored; a member of any other form is ignored
+// as a whole.
+func readAllowlist(member sfMember) allowlist {
+	if !member.isList {
+		switch {
+		case member.item.kind == itemToken && member.item.value == "*":
+			return allowlist{valid: true, wildcard: true}
+		case member.item.kind == itemToken && member.item.value == "self":
+			return allowlist{valid: true, restricted: true}
+		}
+		return allowlist{}
 	}
 
-	// Anything else (wildcards, origins, self + origins) is not restricted
-	return false
+	origins := 0
+	for _, element := range member.list {
+		switch {
+		case element.kind == itemToken && element.value == "*":
+			return allowlist{valid: true, wildcard: true}
+		case element.kind == itemString && isOrigin(element.value):
+			origins++
+		}
+	}
+	return allowlist{valid: true, restricted: origins == 0}
+}
+
+// isOrigin reports whether a string names an origin, such as "https://example.com".
+func isOrigin(value string) bool {
+	parsed, err := url.Parse(value)
+	return err == nil && parsed.Scheme != "" && parsed.Host != ""
 }
 
 // PermissionsPolicyAnalysis is what the Permissions-Policy header declares, reported as the
@@ -75,87 +90,39 @@ type PermissionsPolicyAnalysis struct {
 }
 
 // analyzePermissionsPolicyHeader parses the Permissions-Policy header value and extracts
-// feature directives into an analysis.
+// feature directives into an analysis. A value that is not a valid structured dictionary is
+// discarded by the browser as a whole, so it yields no directive at all.
 func analyzePermissionsPolicyHeader(permissionsPolicyHeader string) PermissionsPolicyAnalysis {
+	analysis := PermissionsPolicyAnalysis{RawHeader: permissionsPolicyHeader}
+	dictionary, err := parseDictionary(permissionsPolicyHeader)
+	if err != nil {
+		return analysis
+	}
 
-	// Split by comma and analyze each directive
-	directives := strings.Split(permissionsPolicyHeader, ",")
-	var allowedFeatures []string
-	var restrictedFeatures []string
-	var wildcardFeatures []string
-	var dangerousAllowed []string
-	var suspiciousAllowed []string
-	validDirectives := 0
-
-	for _, directive := range directives {
-		directive = strings.TrimSpace(directive)
-		if directive == "" {
+	for _, feature := range dictionary.keys {
+		grant := readAllowlist(dictionary.members[feature])
+		if !grant.valid {
 			continue
 		}
+		analysis.TotalDirectives++
 
-		// Parse feature=allowlist format; anything else is not a directive and is not counted
-		parts := strings.Split(directive, "=")
-		if len(parts) != 2 {
-			continue
+		if grant.wildcard {
+			analysis.WildcardFeatures = append(analysis.WildcardFeatures, feature)
 		}
 
-		feature := strings.TrimSpace(parts[0])
-		allowlist := strings.TrimSpace(parts[1])
-		if feature == "" {
-			continue
-		}
-		validDirectives++
-
-		// Check if feature uses wildcards
-		if strings.Contains(allowlist, "*") {
-			wildcardFeatures = append(wildcardFeatures, feature)
-		}
-
-		// Track if feature has been categorized as dangerous or suspicious
-		categorized := false
-
-		// Check if dangerous feature is allowed
-		for _, dangerous := range dangerousFeatures {
-			if feature == dangerous {
-				if isAllowlistRestricted(allowlist) {
-					restrictedFeatures = append(restrictedFeatures, feature)
-				} else {
-					dangerousAllowed = append(dangerousAllowed, feature)
-				}
-				categorized = true
-				break
-			}
-		}
-
-		// Check if suspicious feature is allowed
-		for _, suspicious := range suspiciousFeatures {
-			if feature == suspicious {
-				if isAllowlistRestricted(allowlist) {
-					restrictedFeatures = append(restrictedFeatures, feature)
-				} else {
-					suspiciousAllowed = append(suspiciousAllowed, feature)
-				}
-				categorized = true
-				break
-			}
-		}
-
-		if !isAllowlistRestricted(allowlist) {
-			// Only add to allowedFeatures if not already categorized
-			if !categorized && allowlist != "()" && allowlist != "" {
-				allowedFeatures = append(allowedFeatures, feature)
-			}
+		switch {
+		case slices.Contains(dangerousFeatures, feature) && grant.restricted,
+			slices.Contains(suspiciousFeatures, feature) && grant.restricted:
+			analysis.RestrictedFeatures = append(analysis.RestrictedFeatures, feature)
+		case slices.Contains(dangerousFeatures, feature):
+			analysis.DangerousAllowed = append(analysis.DangerousAllowed, feature)
+		case slices.Contains(suspiciousFeatures, feature):
+			analysis.SuspiciousAllowed = append(analysis.SuspiciousAllowed, feature)
+		case !grant.restricted:
+			analysis.AllowedFeatures = append(analysis.AllowedFeatures, feature)
 		}
 	}
-	return PermissionsPolicyAnalysis{
-		AllowedFeatures:    allowedFeatures,
-		DangerousAllowed:   dangerousAllowed,
-		RawHeader:          permissionsPolicyHeader,
-		RestrictedFeatures: restrictedFeatures,
-		SuspiciousAllowed:  suspiciousAllowed,
-		TotalDirectives:    validDirectives,
-		WildcardFeatures:   wildcardFeatures,
-	}
+	return analysis
 }
 
 // evaluatePermissionsPolicyThreatLevel determines the security threat level based on
@@ -200,7 +167,7 @@ func generatePermissionsPolicyDescription(metadata PermissionsPolicyAnalysis) st
 	// A header the browser cannot parse into a single directive restricts nothing, exactly
 	// like a missing one
 	if totalDirectives == 0 {
-		return "Permissions-Policy header contains no valid directives (expected feature=allowlist pairs such as camera=()) - browsers ignore it, leaving all browser features available to page and embedded content without restrictions"
+		return "Permissions-Policy header contains no valid directives (expected a structured dictionary of feature=allowlist pairs such as camera=(), without a trailing comma) - browsers ignore it, leaving every feature at its default allowlist"
 	}
 
 	var description strings.Builder
