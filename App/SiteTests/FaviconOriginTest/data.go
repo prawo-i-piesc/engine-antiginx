@@ -9,6 +9,7 @@ import (
 // start up.
 var markupPatterns = modules.MarkupPatterns{
 	Comment:   regexp.MustCompile(`(?s)<!--.*?-->`),
+	Script:    regexp.MustCompile(`(?is)<script\b.*?</script\s*>`),
 	LinkTag:   regexp.MustCompile(`(?is)<link\b[^>]*>`),
 	BaseTag:   regexp.MustCompile(`(?is)<base\b[^>]*>`),
 	Attribute: regexp.MustCompile(`(?is)([a-z][a-z0-9-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))`),

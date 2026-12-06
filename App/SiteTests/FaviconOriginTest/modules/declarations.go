@@ -10,6 +10,7 @@ import (
 // MarkupPatterns are the compiled expressions icon declarations are extracted with.
 type MarkupPatterns struct {
 	Comment   *regexp.Regexp
+	Script    *regexp.Regexp
 	LinkTag   *regexp.Regexp
 	BaseTag   *regexp.Regexp
 	Attribute *regexp.Regexp
@@ -28,9 +29,10 @@ type Extractor struct {
 }
 
 // Declarations returns every icon declaration in the page, in document order. Commented out
-// markup is ignored because the browser ignores it.
+// markup, and markup quoted inside a script, are ignored because the browser does not parse
+// them as elements.
 func (e Extractor) Declarations(body string) []IconDeclaration {
-	body = e.Patterns.Comment.ReplaceAllString(body, "")
+	body = e.markup(body)
 
 	declarations := []IconDeclaration{}
 	for _, tag := range e.Patterns.LinkTag.FindAllString(body, -1) {
@@ -45,24 +47,32 @@ func (e Extractor) Declarations(body string) []IconDeclaration {
 	return declarations
 }
 
-// BaseURL returns the URL relative icon references resolve against: the document's <base>
-// element when it declares one, the page's own address otherwise.
+// BaseURL returns the URL relative icon references resolve against: the first <base> element
+// that has an href, as the browser takes it, and the page's own address when there is none. A
+// <base> carrying only a target does not change where references resolve.
 func (e Extractor) BaseURL(body string, page *url.URL) *url.URL {
-	body = e.Patterns.Comment.ReplaceAllString(body, "")
+	for _, tag := range e.Patterns.BaseTag.FindAllString(e.markup(body), -1) {
+		href, declared := e.attributes(tag)["href"]
+		if !declared {
+			continue
+		}
+		base, err := url.Parse(strings.TrimSpace(href))
+		if err != nil {
+			return page
+		}
+		return page.ResolveReference(base)
+	}
+	return page
+}
 
-	tag := e.Patterns.BaseTag.FindString(body)
-	if tag == "" {
-		return page
+// markup returns the page without comments and script contents, the parts whose tags the
+// browser does not treat as elements.
+func (e Extractor) markup(body string) string {
+	body = e.Patterns.Comment.ReplaceAllString(body, "")
+	if e.Patterns.Script != nil {
+		body = e.Patterns.Script.ReplaceAllString(body, "")
 	}
-	href := strings.TrimSpace(e.attributes(tag)["href"])
-	if href == "" {
-		return page
-	}
-	base, err := url.Parse(href)
-	if err != nil {
-		return page
-	}
-	return page.ResolveReference(base)
+	return body
 }
 
 // declaresIcon reports whether any token of a rel attribute names an icon.

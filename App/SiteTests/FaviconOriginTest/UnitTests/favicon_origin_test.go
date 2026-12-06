@@ -27,6 +27,10 @@ func TestFaviconOriginFixtures(t *testing.T) {
 		{"cdn_asset_host.http", SiteTests.Info, []string{"cdn.shopify.com (Shopify)", "content delivery network"}},
 		{"unrelated_domain_icon.http", SiteTests.Info, []string{"www.bakery-original.de, a domain unrelated to example.com"}},
 		{"base_href_foreign.http", SiteTests.Info, []string{"original-site.org, a domain unrelated to example.com"}},
+		// The first <base> with an href sets the base, even after one that only sets a target
+		{"base_target_before_href.http", SiteTests.Info, []string{"original-site.org, a domain unrelated to example.com"}},
+		// A <link> quoted in a script is a string, not an icon of the page
+		{"icon_markup_inside_script.http", SiteTests.None, []string{"All 1 declared icon(s) are loaded from the page's own site"}},
 		{"ip_address_icon.http", SiteTests.Low, []string{"bare address 203.0.113.7"}},
 		{"brand_impersonation_paypal.http", SiteTests.Low, []string{"www.paypalobjects.com, a domain of paypal, while being served from secure-account-verify.com", "a domain unrelated to secure-account-verify.com"}},
 	}

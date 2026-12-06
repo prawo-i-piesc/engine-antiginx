@@ -21,9 +21,10 @@ go run ./App/main.go test --target example.com --tests favicon-origin
 
 - Every `<link>` element whose `rel` declares an icon: `icon`, `shortcut icon`,
   `apple-touch-icon`, `apple-touch-icon-precomposed`, `mask-icon`, `fluid-icon`.
-  Commented out markup is ignored, as the browser ignores it.
-- The URL each icon resolves to, against the document's `<base>` element when it has one and
-  against the page's final address — after redirects — otherwise.
+  Commented out markup and markup quoted inside a `<script>` are ignored, as the browser does
+  not parse them as elements.
+- The URL each icon resolves to, against the first `<base>` element that has an `href` — as
+  the browser takes it — and against the page's final address, after redirects, otherwise.
 - Which domain that URL belongs to, compared with the page's registered domain.
 
 The icon itself is never downloaded; the test only reads where the page says it is.

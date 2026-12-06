@@ -1,0 +1,12 @@
+HTTP/1.1 200 OK
+Content-Type: text/html; charset=utf-8
+X-Fixture-URL: https://example.com/
+
+<!doctype html>
+<html><head><title>Shop</title>
+<link rel="icon" href="/favicon.ico">
+<script>
+  // A template the page renders into a preview frame; it is a string, not a link of this page
+  const preview = '<link rel="icon" href="https://www.paypalobjects.com/webstatic/icon/pp258.png">';
+</script>
+</head><body></body></html>
