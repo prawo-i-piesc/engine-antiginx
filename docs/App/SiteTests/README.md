@@ -103,12 +103,13 @@ Pass an `SSRF.NewClient(timeout)` for requests to the scanned target; API lookup
 RDAP) keep their own client.
 
 `headertest.go` holds `HeaderTest[M]`, the shape of a test that grades one response
-header — HSTS, CSP, Referrer-Policy, Permissions-Policy, X-Content-Type-Options. The test
+header — HSTS, Referrer-Policy, Permissions-Policy, X-Content-Type-Options. The test
 supplies the header name, the verdict and description for when it is absent, the certainty
 for when it is present, and its own `Analyze`, `Evaluate` and `Describe` stages; `New()`
 then sets `RunTest: check.Run`. An absent header is reported with certainty 100 and no
 metadata. A test reading several headers at once, such as CrossOriginTest or XFrameTest,
-keeps its own `RunTest`.
+keeps its own `RunTest`, as does CSPTest, which also reads policies from `<meta>` elements and
+from repeated headers.
 
 A `Response` test never reads `params.Response.Body`: the scheduler reads the main body once
 and hands it over as `params.Body` (`nil` when it could not be read). A test that only needs

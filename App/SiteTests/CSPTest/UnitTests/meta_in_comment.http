@@ -1,0 +1,4 @@
+HTTP/1.1 200 OK
+Content-Type: text/html; charset=utf-8
+
+<html><head><!-- <meta http-equiv="Content-Security-Policy" content="default-src 'self'"> --><script>var tpl = '<meta http-equiv="Content-Security-Policy" content="default-src *">';</script></head><body>No policy the browser applies</body></html>

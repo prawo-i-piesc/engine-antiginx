@@ -7,21 +7,10 @@ import (
 	"Engine-AntiGinx/App/SiteTests"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
-
-// check wires this test's analysis stages into the shared single-header test shape.
-var check = SiteTests.HeaderTest[CSPAnalysis]{
-	Name:               TestName,
-	Header:             "Content-Security-Policy",
-	MissingLevel:       SiteTests.Medium,
-	MissingDescription: missingDescription,
-	Certainty:          Certainty,
-	Analyze:            analyzeCSPHeader,
-	Evaluate:           evaluateCSPThreatLevel,
-	Describe:           generateCSPDescription,
-}
 
 // New creates a new ResponseTest that analyzes Content Security Policy (CSP) header
 // configuration.
@@ -31,40 +20,101 @@ func New() *SiteTests.ResponseTest {
 		Name:        TestName,
 		Description: TestDescription,
 		Category:    TestCategory,
-		RunTest:     check.Run,
+		RunTest:     runTest,
+	}
+}
+
+// runTest grades the policies the page enforces. A resource loads only if every policy allows it,
+// so the page is at least as protected as its strictest policy, and that one is graded.
+func runTest(params SiteTests.ResponseTestParams) SiteTests.TestResult {
+	policies := collectPolicies(params.Response.Header, params.Body)
+	if len(policies) == 0 {
+		// An absent policy is a fact rather than an inference, so it carries no metadata
+		description := missingDescription
+		if params.Response.Header.Get("Content-Security-Policy-Report-Only") != "" {
+			description += reportOnlyNote
+		}
+		return SiteTests.TestResult{
+			Name:        TestName,
+			Certainty:   Certainty,
+			ThreatLevel: SiteTests.Medium,
+			Description: description,
+		}
+	}
+
+	var graded CSPAnalysis
+	for index, policy := range policies {
+		if analysis := analyzePolicy(policy); index == 0 || stronger(analysis, graded) {
+			graded = analysis
+		}
+	}
+	graded.PolicyCount = len(policies)
+
+	return SiteTests.TestResult{
+		Name:        TestName,
+		Certainty:   Certainty,
+		ThreatLevel: evaluateCSPThreatLevel(graded),
+		Metadata:    graded,
+		Description: generateCSPDescription(graded),
 	}
 }
 
 // CSPAnalysis represents the parsed and analyzed CSP configuration
 type CSPAnalysis struct {
 	HasCSP              bool                `json:"hasCSP"`
+	Source              string              `json:"source"`      // header or meta
+	PolicyCount         int                 `json:"policyCount"` // Policies the page enforces
 	Directives          map[string][]string `json:"directives"`
 	SecurityIssues      []string            `json:"securityIssues"`
 	MissingDirectives   []string            `json:"missingDirectives"`
 	UnsafeDirectives    []string            `json:"unsafeDirectives"`
+	IgnoredValues       []string            `json:"ignoredValues"` // Values browsers do not apply
 	ProtectionLevel     string              `json:"protectionLevel"`
 	RecommendedActions  []string            `json:"recommendedActions"`
 	DirectiveCompliance map[string]string   `json:"directiveCompliance"`
 	PolicyStrength      int                 `json:"policyStrength"` // 0-100 score
 	CriticalVulns       []string            `json:"criticalVulns"`
+
+	active map[string][]string // Each directive's values without the ignored ones
 }
 
-// analyzeCSPHeader performs comprehensive analysis of the CSP header configuration
-func analyzeCSPHeader(cspHeader string) CSPAnalysis {
+// protectionRank orders protection levels from the weakest.
+var protectionRank = map[string]int{"unsafe": 0, "poor": 1, "weak": 2, "acceptable": 3, "good": 4, "excellent": 5}
+
+// stronger reports whether one analysed policy protects more than another.
+func stronger(a, b CSPAnalysis) bool {
+	if protectionRank[a.ProtectionLevel] != protectionRank[b.ProtectionLevel] {
+		return protectionRank[a.ProtectionLevel] > protectionRank[b.ProtectionLevel]
+	}
+	return a.PolicyStrength > b.PolicyStrength
+}
+
+// analyzePolicy performs comprehensive analysis of one policy
+func analyzePolicy(p policy) CSPAnalysis {
 	analysis := CSPAnalysis{
 		HasCSP:              true,
-		Directives:          make(map[string][]string),
+		Source:              p.source,
+		Directives:          SiteTests.ParseDirectives(p.value),
 		SecurityIssues:      []string{},
 		MissingDirectives:   []string{},
 		UnsafeDirectives:    []string{},
+		IgnoredValues:       []string{},
 		RecommendedActions:  []string{},
 		DirectiveCompliance: make(map[string]string),
 		CriticalVulns:       []string{},
+		active:              make(map[string][]string),
 	}
 
-	analysis.Directives = SiteTests.ParseDirectives(cspHeader)
+	// A <meta> policy cannot set these, so browsers drop them and the page lacks them
+	if p.source == sourceMeta {
+		for _, name := range metaIgnoredDirectives {
+			if _, exists := analysis.Directives[name]; exists {
+				delete(analysis.Directives, name)
+				analysis.IgnoredValues = append(analysis.IgnoredValues, name+" (not honoured in a <meta> policy)")
+			}
+		}
+	}
 
-	// Analyze security implications
 	analyzeDirectiveSecurity(&analysis)
 	checkMissingDirectives(&analysis)
 	calculatePolicyStrength(&analysis)
@@ -72,6 +122,7 @@ func analyzeCSPHeader(cspHeader string) CSPAnalysis {
 
 	sort.Strings(analysis.SecurityIssues)
 	sort.Strings(analysis.UnsafeDirectives)
+	sort.Strings(analysis.IgnoredValues)
 	sort.Strings(analysis.CriticalVulns)
 	sort.Strings(analysis.MissingDirectives)
 	sort.Strings(analysis.RecommendedActions)
@@ -79,8 +130,25 @@ func analyzeCSPHeader(cspHeader string) CSPAnalysis {
 	return analysis
 }
 
-// analyzeDirectiveSecurity checks each directive for security issues
+// governing returns the directive whose sources the browser applies to a fetch directive: the
+// directive itself, or default-src when the policy leaves it out, or "" when neither is set.
+func governing(directives map[string][]string, name string) string {
+	if _, exists := directives[name]; exists {
+		return name
+	}
+	if _, exists := directives["default-src"]; exists {
+		return "default-src"
+	}
+	return ""
+}
+
+// analyzeDirectiveSecurity checks each directive for unsafe values. A value is critical only
+// when it lets injected code run: in the directive governing scripts, or for a source list,
+// in the one governing plugins.
 func analyzeDirectiveSecurity(analysis *CSPAnalysis) {
+	scriptDirective := governing(analysis.Directives, "script-src")
+	objectDirective := governing(analysis.Directives, "object-src")
+
 	names := make([]string, 0, len(analysis.Directives))
 	for directiveName := range analysis.Directives {
 		names = append(names, directiveName)
@@ -88,56 +156,83 @@ func analyzeDirectiveSecurity(analysis *CSPAnalysis) {
 	sort.Strings(names)
 
 	for _, directiveName := range names {
-		values := analysis.Directives[directiveName]
-		// The critical directives a policy leaves out take their sources from default-src, so
-		// an unsafe value there weakens each of them as if it had been written there.
-		governs := []string{directiveName}
-		if directiveName == "default-src" {
-			governs = inheritingDirectives(analysis.Directives)
-		}
-		// Check for unsafe values
+		values := activeValues(analysis, directiveName, analysis.Directives[directiveName])
+		analysis.active[directiveName] = values
+		runsScript := directiveName == scriptDirective
+		loadsCode := runsScript || directiveName == objectDirective
+
 		for _, value := range values {
 			valueLower := strings.ToLower(value)
-			for _, unsafeValue := range unsafeValues {
-				if valueLower == unsafeValue {
-					analysis.UnsafeDirectives = append(analysis.UnsafeDirectives, fmt.Sprintf("%s: %s", directiveName, value))
-
-					switch unsafeValue {
-					case "'unsafe-inline'":
-						analysis.SecurityIssues = append(analysis.SecurityIssues, fmt.Sprintf("%s allows unsafe-inline, negating XSS protection", directiveName))
-						if directiveName == "script-src" {
-							addCriticalVuln(analysis, "script-src unsafe-inline allows any inline scripts")
-						} else if helpers.StringInSlice(governs, "script-src") {
-							addCriticalVuln(analysis, "script-src inherits unsafe-inline from default-src, allowing any inline scripts")
-						}
-					case "'unsafe-eval'":
-						analysis.SecurityIssues = append(analysis.SecurityIssues, fmt.Sprintf("%s allows unsafe-eval, enabling code injection", directiveName))
-						addCriticalVuln(analysis, "unsafe-eval permits eval() and Function() constructors")
-					case "*":
-						analysis.SecurityIssues = append(analysis.SecurityIssues, fmt.Sprintf("%s allows wildcard (*), permitting any source", directiveName))
-						if helpers.StringInSlice(criticalDirectives, directiveName) {
-							addCriticalVuln(analysis, fmt.Sprintf("%s wildcard undermines security policy", directiveName))
-						}
-					}
+			switch {
+			case valueLower == "'unsafe-inline'":
+				flagUnsafe(analysis, directiveName, value, fmt.Sprintf("%s allows unsafe-inline, negating XSS protection", directiveName))
+				if directiveName == "script-src" {
+					addCriticalVuln(analysis, "script-src unsafe-inline allows any inline scripts")
+				} else if runsScript {
+					addCriticalVuln(analysis, "script-src inherits unsafe-inline from default-src, allowing any inline scripts")
 				}
+			case valueLower == "'unsafe-eval'":
+				flagUnsafe(analysis, directiveName, value, fmt.Sprintf("%s allows unsafe-eval, enabling code injection", directiveName))
+				if runsScript {
+					addCriticalVuln(analysis, "unsafe-eval permits eval() and Function() constructors")
+				}
+			case valueLower == "*":
+				flagUnsafe(analysis, directiveName, value, fmt.Sprintf("%s allows wildcard (*), permitting any source", directiveName))
+				if loadsCode {
+					addCriticalVuln(analysis, fmt.Sprintf("%s wildcard undermines security policy", directiveName))
+				}
+			case loadsCode && slices.Contains(broadSchemes, valueLower):
+				// data: or https: in an image directive is ordinary; for code it admits any host
+				flagUnsafe(analysis, directiveName, value, fmt.Sprintf("%s allows any %s source", directiveName, valueLower))
+				addCriticalVuln(analysis, fmt.Sprintf("%s allows the %s scheme, so code can be loaded from any such source", directiveName, valueLower))
 			}
 		}
 
-		// Evaluate directive compliance
 		evaluateDirectiveCompliance(analysis, directiveName, values)
 	}
 }
 
-// inheritingDirectives returns default-src followed by the critical fetch directives the
-// policy leaves out, which browsers resolve from default-src instead.
-func inheritingDirectives(directives map[string][]string) []string {
-	governs := []string{"default-src"}
-	for _, directive := range defaultSrcFallbacks {
-		if _, exists := directives[directive]; !exists {
-			governs = append(governs, directive)
+// activeValues returns the values of a directive that browsers apply, recording the rest as
+// ignored:
+//   - 'unsafe-inline' next to a nonce or hash, which browsers ignore so that the value only
+//     serves browsers too old to know nonces,
+//   - 'unsafe-inline' and source lists next to 'strict-dynamic' in script-src,
+//   - 'unsafe-inline' and 'unsafe-eval' in default-src when no directive inherits them.
+func activeValues(analysis *CSPAnalysis, directiveName string, values []string) []string {
+	inheritedByScript := directiveName == "default-src" && governing(analysis.Directives, "script-src") == "default-src"
+	inheritedByStyle := directiveName == "default-src" && governing(analysis.Directives, "style-src") == "default-src"
+	nonceOrHash := containsNonce(values) || containsHash(values)
+	strictDynamic := directiveName == "script-src" && hasValue(values, "'strict-dynamic'")
+
+	active := []string{}
+	for _, value := range values {
+		valueLower := strings.ToLower(value)
+		reason := ""
+		switch {
+		case valueLower == "'unsafe-inline'" && strictDynamic:
+			reason = "'strict-dynamic' is present"
+		case valueLower == "'unsafe-inline'" && nonceOrHash:
+			reason = "a nonce or hash is present"
+		case strictDynamic && (valueLower == "*" || slices.Contains(broadSchemes, valueLower)):
+			reason = "'strict-dynamic' is present"
+		case directiveName == "default-src" && valueLower == "'unsafe-inline'" && !inheritedByScript && !inheritedByStyle:
+			reason = "script-src and style-src set their own sources"
+		case directiveName == "default-src" && valueLower == "'unsafe-eval'" && !inheritedByScript:
+			reason = "script-src sets its own sources"
 		}
+		if reason != "" {
+			analysis.IgnoredValues = append(analysis.IgnoredValues, fmt.Sprintf("%s %s (%s)", directiveName, value, reason))
+			continue
+		}
+		active = append(active, value)
 	}
-	return governs
+	return active
+}
+
+// flagUnsafe records an unsafe value that browsers apply, and the issue it raises.
+func flagUnsafe(analysis *CSPAnalysis, directiveName string, value string, issue string) {
+	analysis.UnsafeDirectives = append(analysis.UnsafeDirectives, fmt.Sprintf("%s: %s", directiveName, value))
+	analysis.SecurityIssues = append(analysis.SecurityIssues, issue)
 }
 
 // addCriticalVuln records a critical vulnerability once, however many directives show it.
@@ -147,40 +242,31 @@ func addCriticalVuln(analysis *CSPAnalysis, vuln string) {
 	}
 }
 
-// evaluateDirectiveCompliance assesses individual directive configurations
+// evaluateDirectiveCompliance assesses individual directive configurations, on the values
+// browsers apply
 func evaluateDirectiveCompliance(analysis *CSPAnalysis, directiveName string, values []string) {
 	switch directiveName {
 	case "default-src":
-		if helpers.AnyStringInSlice(values, []string{"'none'", "'self'"}) {
-			analysis.DirectiveCompliance[directiveName] = "good"
-		} else if helpers.StringInSlice(values, "*") {
+		if hasValue(values, "*") {
 			analysis.DirectiveCompliance[directiveName] = "poor"
+		} else if hasValue(values, "'none'") || hasValue(values, "'self'") {
+			analysis.DirectiveCompliance[directiveName] = "good"
 		} else {
 			analysis.DirectiveCompliance[directiveName] = "fair"
 		}
 
 	case "script-src":
-		if helpers.StringInSlice(values, "'none'") {
-			analysis.DirectiveCompliance[directiveName] = "excellent"
-		} else if helpers.StringInSlice(values, "'unsafe-inline'") || helpers.StringInSlice(values, "'unsafe-eval'") {
-			analysis.DirectiveCompliance[directiveName] = "poor"
-		} else if containsNonce(values) || containsHash(values) {
-			analysis.DirectiveCompliance[directiveName] = "good"
-		} else if helpers.StringInSlice(values, "'self'") {
-			analysis.DirectiveCompliance[directiveName] = "fair"
-		} else {
-			analysis.DirectiveCompliance[directiveName] = "fair"
-		}
+		analysis.DirectiveCompliance[directiveName] = scriptCompliance(values)
 
 	case "object-src":
-		if helpers.StringInSlice(values, "'none'") {
+		if hasValue(values, "'none'") {
 			analysis.DirectiveCompliance[directiveName] = "excellent"
 		} else {
 			analysis.DirectiveCompliance[directiveName] = "fair"
 		}
 
 	case "style-src":
-		if helpers.StringInSlice(values, "'unsafe-inline'") {
+		if hasValue(values, "'unsafe-inline'") || hasValue(values, "*") {
 			analysis.DirectiveCompliance[directiveName] = "poor"
 		} else if containsNonce(values) || containsHash(values) {
 			analysis.DirectiveCompliance[directiveName] = "good"
@@ -190,6 +276,22 @@ func evaluateDirectiveCompliance(analysis *CSPAnalysis, directiveName string, va
 
 	default:
 		analysis.DirectiveCompliance[directiveName] = "present"
+	}
+}
+
+// scriptCompliance grades the source list that governs scripts: no script at all, or only
+// scripts carrying a nonce or hash, is strict.
+func scriptCompliance(values []string) string {
+	switch {
+	case hasValue(values, "'none'"):
+		return "excellent"
+	case hasValue(values, "'unsafe-inline'") || hasValue(values, "'unsafe-eval'") || hasValue(values, "*") ||
+		slices.ContainsFunc(values, func(value string) bool { return slices.Contains(broadSchemes, strings.ToLower(value)) }):
+		return "poor"
+	case containsNonce(values) || containsHash(values):
+		return "good"
+	default:
+		return "fair"
 	}
 }
 
@@ -210,40 +312,28 @@ func checkMissingDirectives(analysis *CSPAnalysis) {
 	}
 }
 
-// calculatePolicyStrength calculates a numerical strength score (0-100)
+// calculatePolicyStrength scores the policy from 0 to 100: points for each recommended
+// directive it sets, bonuses when the sources that govern scripts and plugins are strict, and
+// a penalty for each unsafe value browsers apply.
 func calculatePolicyStrength(analysis *CSPAnalysis) {
 	score := 0
-
-	// Base score for having CSP
-	score += 10
-
-	// Score for important directives
-	for _, directive := range importantDirectives {
+	for directive := range recommendedDirectives {
 		if _, exists := analysis.Directives[directive]; exists {
-			score += 10
+			score += directivePoints
 		}
 	}
 
-	// Penalty for unsafe directives
-	score -= len(analysis.UnsafeDirectives) * 15
-
-	// Bonus for secure configurations
-	if compliance, exists := analysis.DirectiveCompliance["script-src"]; exists && (compliance == "excellent" || compliance == "good") {
-		score += 15
+	if script := governing(analysis.Directives, "script-src"); script != "" {
+		if compliance := scriptCompliance(analysis.active[script]); compliance == "excellent" || compliance == "good" {
+			score += strictScriptBonus
+		}
 	}
-	if compliance, exists := analysis.DirectiveCompliance["object-src"]; exists && compliance == "excellent" {
-		score += 10
+	if object := governing(analysis.Directives, "object-src"); object != "" && hasValue(analysis.active[object], "'none'") {
+		score += noObjectBonus
 	}
 
-	// Ensure score is within bounds
-	if score < 0 {
-		score = 0
-	}
-	if score > 100 {
-		score = 100
-	}
-
-	analysis.PolicyStrength = score
+	score -= len(analysis.UnsafeDirectives) * unsafeValuePenalty
+	analysis.PolicyStrength = max(0, min(100, score))
 }
 
 // determineCSPProtectionLevel sets overall protection assessment. A critical vulnerability
@@ -251,21 +341,20 @@ func calculatePolicyStrength(analysis *CSPAnalysis) {
 // whatever its coverage, and its strength is capped below the weak band.
 func determineCSPProtectionLevel(analysis *CSPAnalysis) {
 	if len(analysis.CriticalVulns) > 0 {
-		if analysis.PolicyStrength > criticalStrengthCap {
-			analysis.PolicyStrength = criticalStrengthCap
-		}
+		analysis.PolicyStrength = min(analysis.PolicyStrength, criticalStrengthCap)
 		analysis.ProtectionLevel = "unsafe"
 		return
 	}
-	if analysis.PolicyStrength >= 80 {
+	switch {
+	case analysis.PolicyStrength >= 80:
 		analysis.ProtectionLevel = "excellent"
-	} else if analysis.PolicyStrength >= 60 {
+	case analysis.PolicyStrength >= 60:
 		analysis.ProtectionLevel = "good"
-	} else if analysis.PolicyStrength >= 40 {
+	case analysis.PolicyStrength >= 40:
 		analysis.ProtectionLevel = "acceptable"
-	} else if analysis.PolicyStrength >= 20 {
+	case analysis.PolicyStrength >= 20:
 		analysis.ProtectionLevel = "weak"
-	} else {
+	default:
 		analysis.ProtectionLevel = "poor"
 	}
 }
@@ -299,6 +388,14 @@ func generateCSPDescription(analysis CSPAnalysis) string {
 			analysis.ProtectionLevel, analysis.PolicyStrength)
 	}
 
+	// Where the graded policy came from
+	if analysis.PolicyCount > 1 {
+		_, _ = fmt.Fprintf(&description, "The page enforces %d policies; the strictest is graded, since a resource must pass every one of them. ", analysis.PolicyCount)
+	}
+	if analysis.Source == sourceMeta {
+		description.WriteString("The policy is set by a <meta> element. ")
+	}
+
 	// Vulnerabilities that defeat the policy
 	if len(analysis.CriticalVulns) > 0 {
 		description.WriteString("Unsafe sources: ")
@@ -313,6 +410,13 @@ func generateCSPDescription(analysis CSPAnalysis) string {
 		description.WriteString(". ")
 	}
 
+	// Values the policy declares but browsers do not apply
+	if len(analysis.IgnoredValues) > 0 {
+		description.WriteString("Ignored by browsers: ")
+		description.WriteString(strings.Join(analysis.IgnoredValues, "; "))
+		description.WriteString(". ")
+	}
+
 	// Missing directives
 	if len(analysis.MissingDirectives) > 0 {
 		_, _ = fmt.Fprintf(&description, "Missing %d recommended directives: %s. ",
@@ -322,35 +426,27 @@ func generateCSPDescription(analysis CSPAnalysis) string {
 	// Recommendations
 	if len(analysis.RecommendedActions) > 0 {
 		description.WriteString("Recommendations: ")
-		description.WriteString(strings.Join(analysis.RecommendedActions[:helpers.MinInt(3, len(analysis.RecommendedActions))], "; "))
+		description.WriteString(strings.Join(analysis.RecommendedActions[:min(3, len(analysis.RecommendedActions))], "; "))
 		description.WriteString(".")
 	}
 
-	result := description.String()
-	if result == "" {
-		result = "CSP header analysis completed with no specific issues identified."
-	}
-
-	return result
+	return strings.TrimSpace(description.String())
 }
 
-// CSP-specific utility functions
+// hasValue reports whether a source list contains a keyword, ignoring case as browsers do.
+func hasValue(values []string, keyword string) bool {
+	return slices.ContainsFunc(values, func(value string) bool { return strings.EqualFold(value, keyword) })
+}
+
+var (
+	nonceRegex = regexp.MustCompile(`(?i)^'nonce-[A-Za-z0-9+/_=-]+'$`)
+	hashRegex  = regexp.MustCompile(`(?i)^'sha(256|384|512)-[A-Za-z0-9+/_-]+=*'$`)
+)
+
 func containsNonce(values []string) bool {
-	nonceRegex := regexp.MustCompile(`'nonce-[A-Za-z0-9+/=]+'`)
-	for _, value := range values {
-		if nonceRegex.MatchString(value) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(values, nonceRegex.MatchString)
 }
 
 func containsHash(values []string) bool {
-	hashRegex := regexp.MustCompile(`'sha(256|384|512)-[A-Za-z0-9+/]+=*'`)
-	for _, value := range values {
-		if hashRegex.MatchString(value) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(values, hashRegex.MatchString)
 }

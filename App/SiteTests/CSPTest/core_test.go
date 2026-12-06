@@ -26,7 +26,13 @@ func TestCSPGrading(t *testing.T) {
 	}{
 		{"", SiteTests.Medium, "Missing Content-Security-Policy header"},
 		{"default-src 'none'; script-src 'self' 'nonce-abc'; object-src 'none'; style-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'", SiteTests.None, "excellent protection level"},
-		{"default-src 'self'", SiteTests.Low, "weak protection level"},
+		{"default-src 'self'", SiteTests.Low, "poor protection level"},
+		// One header line may carry several policies separated by commas
+		{"script-src 'unsafe-inline', default-src 'none'; script-src 'self'; object-src 'none'; style-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'", SiteTests.None, "enforces 2 policies"},
+		// Keywords are case-insensitive
+		{"script-src 'UNSAFE-INLINE'; object-src 'none'", SiteTests.Medium, "script-src unsafe-inline allows any inline scripts"},
+		// object-src inherits a wildcard default and lets plugins load from anywhere
+		{"default-src 'self' *; script-src 'self'", SiteTests.Medium, "default-src wildcard undermines security policy"},
 		{"default-src *", SiteTests.Medium, "default-src wildcard undermines security policy"},
 		{"script-src 'unsafe-eval'", SiteTests.Medium, "unsafe-eval permits eval()"},
 		{"script-src 'unsafe-inline' *; object-src 'none'", SiteTests.Medium, "script-src unsafe-inline allows any inline scripts"},
