@@ -16,6 +16,15 @@ func TestJSObfuscationFixtures(t *testing.T) {
 		{"json_api_response.http", SiteTests.None, []string{"No JavaScript content detected"}},
 		{"html_without_scripts.http", SiteTests.None, []string{"No JavaScript obfuscation detected"}},
 		{"clean_inline_script.http", SiteTests.None, []string{"No JavaScript obfuscation detected"}},
+		// Elements the browser does not execute: JSON-LD and template data blocks, and the
+		// content of a script that has a src attribute
+		{"script_data_blocks.http", SiteTests.None, []string{"No JavaScript obfuscation detected"}},
+		// Ordinary code next to atob(): keywords count as whole words ("exec" is not in
+		// "execCommand") and only in code executed from a string, so a JWT "payload" is not
+		// one; && and || in a loop are not the bitwise operators of a decryption loop
+		{"clipboard_copy_button.http", SiteTests.None, []string{"No JavaScript obfuscation detected"}},
+		{"jwt_payload_decode.http", SiteTests.None, []string{"No JavaScript obfuscation detected"}},
+		{"logical_operators_loop.http", SiteTests.None, []string{"No JavaScript obfuscation detected"}},
 		// A single decoded configuration blob is minimal, below what counts as obfuscation
 		{"base64_config_blob.http", SiteTests.Info, []string{"No JavaScript obfuscation detected"}},
 		{"hex_escape_run.http", SiteTests.Low, []string{"light obfuscation (score: 23/100)", "No malicious indicators", "Hex escape sequences"}},

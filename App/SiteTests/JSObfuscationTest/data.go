@@ -9,7 +9,9 @@ import (
 // obfuscationPatterns are every expression the detectors match against, compiled once at start
 // up.
 var obfuscationPatterns = modules.Patterns{
-	Script: regexp.MustCompile(`(?is)<script[^>]*>(.*?)</script>`),
+	// A script element: its attributes, then its content
+	Script:          regexp.MustCompile(`(?is)<script\b([^>]*)>(.*?)</script\s*>`),
+	ScriptAttribute: regexp.MustCompile(`(?is)([a-z][a-z0-9-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?`),
 
 	// String-to-code entry points. The map key is the name reported for the finding.
 	DynamicExecution: map[string]*regexp.Regexp{
@@ -31,6 +33,8 @@ var obfuscationPatterns = modules.Patterns{
 	BracketAccess:      regexp.MustCompile(`\w+\["(?:eval|Function|setTimeout|setInterval)"\]`),
 	HexArray:           regexp.MustCompile(`\[(?:\s*0x[0-9a-fA-F]+\s*,?){10,}\]`),
 	MultilayerDecode:   regexp.MustCompile(`(?:atob|unescape|decodeURI)\s*\(\s*(?:atob|unescape|decodeURI)`),
+	// A loop whose body uses a bitwise operator (XOR, shift, AND, OR), not the logical && or ||
+	SelfDecryptLoop: regexp.MustCompile(`for\s*\([^)]+\)\s*{[^}]*(?:\^|<<|>>|[^&]&[^&]|[^|]\|[^|])`),
 
 	// Words that speak to intent rather than to technique. Obfuscation hides how a script
 	// works; these suggest what it is for.

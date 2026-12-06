@@ -1,0 +1,10 @@
+HTTP/1.1 200 OK
+Content-Type: text/html; charset=utf-8
+
+<!doctype html>
+<html><head><title>Kod rabatowy</title>
+<script>
+  var code = atob("UEItWklNQS0yMDI2");
+  function copyCode(field) { field.value = code; field.select(); document.execCommand("copy"); }
+</script>
+</head><body><input id="code"><button onclick="copyCode(document.getElementById('code'))">Kopiuj</button></body></html>

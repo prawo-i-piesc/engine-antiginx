@@ -12,6 +12,7 @@ import (
 // Patterns are the compiled expressions the detectors match against.
 type Patterns struct {
 	Script             *regexp.Regexp
+	ScriptAttribute    *regexp.Regexp
 	DynamicExecution   map[string]*regexp.Regexp
 	EvalOfDecoder      *regexp.Regexp
 	Atob               *regexp.Regexp
@@ -25,6 +26,7 @@ type Patterns struct {
 	BracketAccess      *regexp.Regexp
 	HexArray           *regexp.Regexp
 	MultilayerDecode   *regexp.Regexp
+	SelfDecryptLoop    *regexp.Regexp
 	SuspiciousKeywords []string
 }
 
@@ -105,24 +107,51 @@ func (d Detector) analyzeScripts(scripts []string) JSObfuscationAnalysis {
 	return analysis
 }
 
-// extractScriptContent extracts JavaScript from script tags
+// extractScriptContent returns the content of the <script> elements the browser runs as
+// JavaScript. An element with a src attribute runs the external file and ignores its own
+// content; one whose type is not JavaScript (application/ld+json, text/template) is a data
+// block the browser never executes.
 func (d Detector) extractScriptContent(html string) []string {
 	scripts := []string{}
+	for _, match := range d.Patterns.Script.FindAllStringSubmatch(html, -1) {
+		if strings.TrimSpace(match[2]) == "" {
+			continue
+		}
+		attributes := d.scriptAttributes(match[1])
+		if _, external := attributes["src"]; external || !isJavaScriptType(attributes["type"]) {
+			continue
+		}
+		scripts = append(scripts, match[2])
+	}
+	return scripts
+}
 
-	// Match script tags
-	scriptRegex := d.Patterns.Script
-	matches := scriptRegex.FindAllStringSubmatch(html, -1)
-
-	for _, match := range matches {
-		if len(match) > 1 && strings.TrimSpace(match[1]) != "" {
-			// Skip external scripts (src attribute only)
-			if !strings.Contains(match[0], "src=") || len(match[1]) > 10 {
-				scripts = append(scripts, match[1])
-			}
+// scriptAttributes parses the attributes of a <script> start tag, the first of a repeated
+// name winning as in the browser.
+func (d Detector) scriptAttributes(tag string) map[string]string {
+	attributes := map[string]string{}
+	for _, match := range d.Patterns.ScriptAttribute.FindAllStringSubmatch(tag, -1) {
+		name := strings.ToLower(match[1])
+		if _, seen := attributes[name]; !seen {
+			attributes[name] = match[2] + match[3] + match[4]
 		}
 	}
+	return attributes
+}
 
-	return scripts
+// isJavaScriptType reports whether a script type attribute makes the browser execute the
+// element: no type, an empty one, "module" or a JavaScript MIME type.
+func isJavaScriptType(scriptType string) bool {
+	scriptType = strings.ToLower(strings.TrimSpace(scriptType))
+	if scriptType == "" || scriptType == "module" {
+		return true
+	}
+	for _, marker := range []string{"javascript", "ecmascript", "jscript", "livescript"} {
+		if strings.Contains(scriptType, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 // detectDynamicExecution detects eval, Function, and similar dynamic code execution
@@ -291,17 +320,22 @@ func (d Detector) detectMaliciousIndicators(analysis *JSObfuscationAnalysis, con
 			"Nested eval() calls - possible code injection")
 	}
 
-	// Suspicious keywords, but only where the page is also hiding something. The keyword
-	// alone means nothing; in obfuscated code it speaks to intent. Reported once.
-	if analysis.EncodedStrings > 0 || analysis.DynamicExecution > 0 {
-		if found := SiteTests.FindAllFold(contentLower, d.Patterns.SuspiciousKeywords); len(found) > 0 {
-			analysis.MaliciousIndicators = append(analysis.MaliciousIndicators,
-				fmt.Sprintf("Suspicious keyword '%s' found in obfuscated context", found[0]))
+	// Suspicious keywords, but only where the page also runs code built from a string. The
+	// keyword alone means nothing, and next to a plain atob() it is ordinary code (a JWT
+	// "payload"); in code executed from a string it speaks to intent. A keyword counts as a
+	// whole word, so "exec" is not found in "execCommand". Reported once.
+	if analysis.DynamicExecution > 0 {
+		for _, keyword := range d.Patterns.SuspiciousKeywords {
+			if SiteTests.ContainsStandaloneToken(contentLower, strings.ToLower(keyword)) {
+				analysis.MaliciousIndicators = append(analysis.MaliciousIndicators,
+					fmt.Sprintf("Suspicious keyword '%s' found in obfuscated context", keyword))
+				break
+			}
 		}
 	}
 
 	// Code that appears to decrypt itself
-	if matched, _ := regexp.MatchString(`for\s*\([^)]+\)\s*{[^}]*(?:\^|<<|>>|&|\|)`, content); matched {
+	if d.Patterns.SelfDecryptLoop.MatchString(content) {
 		if analysis.EncodedStrings > 0 {
 			analysis.MaliciousIndicators = append(analysis.MaliciousIndicators,
 				"Possible self-decrypting code detected")

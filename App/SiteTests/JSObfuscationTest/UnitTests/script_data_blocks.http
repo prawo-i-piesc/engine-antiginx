@@ -1,0 +1,11 @@
+HTTP/1.1 200 OK
+Content-Type: text/html; charset=utf-8
+
+<!doctype html>
+<html><head><title>Politechnika</title>
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"CollegeOrUniversity","name":"Politechnika Białostocka","address":"ul. Wiejska 45A, Białystok","description":"Wydziały: Informatyki, Elektryczny, Mechaniczny, Budownictwa i Nauk o Środowisku, Inżynierii Zarządzania, Architektury – życzymy powodzenia, łącznie świetnie","logo":"QWxwaGFCcmF2b0NoYXJsaWVEZWx0YUVjaG9Gb3h0cm90R29sZg=="}
+</script>
+<script type="text/template" id="row">eval(atob("{{content}}"))</script>
+<script src="/static/app.js">eval(atob("bm90IHJ1biBieSB0aGUgYnJvd3Nlcg=="))</script>
+</head><body></body></html>

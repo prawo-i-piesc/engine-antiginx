@@ -14,22 +14,29 @@ go run ./App/main.go test --target example.com --tests js-obf
 
 ## What it checks
 
-- Script bodies extracted from the page's `<script>` elements, or the whole response when it is
-  served as JavaScript (`Content-Type` naming `javascript` or `ecmascript`).
+- Script bodies extracted from the page's `<script>` elements the browser executes, or the whole
+  response when it is served as JavaScript (`Content-Type` naming `javascript` or `ecmascript`).
+  Data blocks (`application/ld+json`, `text/template` and any other non-JavaScript `type`) and
+  the content of an element with a `src` attribute, which the browser ignores, are skipped.
 - String-to-code entry points: `eval`, `Function`, and string arguments to `setTimeout`/`setInterval`.
 - Decoders — `atob`, `unescape`, `String.fromCharCode` — and especially a decoder feeding straight into `eval`.
 - Hex and Unicode escape sequences used in place of readable characters.
 - Long base64 literals, concatenated string fragments and bracket-notation access to execution entry points.
 - Decoders applied to other decoders, which is layering rather than encoding.
-- Keywords that speak to intent rather than technique — `shell`, `payload`, `exploit`, `backdoor`.
+- Keywords that speak to intent rather than technique — `shell`, `cmd`, `exec`, `payload`,
+  `exploit`, `backdoor` — matched as whole words, so `exec` is not found in `execCommand`.
 - Malicious indicators — code that runs decoded content: `eval` of a decoder, decoders applied
   to decoders, nested `eval`, `document.write` of decoded markup, a string handed to
-  `setTimeout`/`setInterval`, self-decrypting loops, and intent keywords in obfuscated code.
+  `setTimeout`/`setInterval`, self-decrypting loops (a loop using a bitwise operator over
+  decoded data; the logical `&&` and `||` do not count), and intent keywords in code executed
+  from a string. Next to a plain decoder a keyword is ordinary code, such as the `payload` of a
+  decoded JWT.
 
 ## How it works
 
-1. Extract the body of every `<script>` element from the page. A response served as JavaScript
-   is taken as one script as a whole.
+1. Extract the body of every `<script>` element the browser would run: no `type`, an empty one,
+   `module` or a JavaScript MIME type, and no `src`. A response served as JavaScript is taken
+   as one script as a whole.
 2. Run each detector in `modules/detectors.go` over the concatenated script source. Every
    detector reports both *whether* its technique appears and *how much*, because volume is
    what separates a bundler from a kit — one `\x41` escape is nothing, four hundred is a
