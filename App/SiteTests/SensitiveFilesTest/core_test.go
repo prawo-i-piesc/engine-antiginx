@@ -30,3 +30,16 @@ func TestEverySharedCategoryHasASeverity(t *testing.T) {
 		}
 	}
 }
+
+// Every file marked as an HTML page is one the shared list actually requests.
+func TestHTMLFilesAreInTheSharedList(t *testing.T) {
+	listed := map[string]bool{}
+	for _, file := range SensitivePaths.Files {
+		listed[file.Path] = true
+	}
+	for path := range htmlFiles {
+		if !listed[path] {
+			t.Errorf("%s is marked as an HTML page but is not in the shared list", path)
+		}
+	}
+}

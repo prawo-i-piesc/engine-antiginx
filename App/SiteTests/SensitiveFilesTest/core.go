@@ -54,7 +54,7 @@ func New() *SiteTests.StructureTest {
 func buildCandidates() []modules.Candidate {
 	list := make([]modules.Candidate, 0, len(SensitivePaths.Files))
 	for _, file := range SensitivePaths.Files {
-		list = append(list, modules.Candidate{Path: file.Path, Category: file.Category})
+		list = append(list, modules.Candidate{Path: file.Path, Category: file.Category, HTML: htmlFiles[file.Path]})
 	}
 	return list
 }

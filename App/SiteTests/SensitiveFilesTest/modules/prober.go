@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -18,6 +19,10 @@ import (
 type Candidate struct {
 	Path     string
 	Category string
+	// HTML marks a file that is itself an HTML page (phpinfo.php, server-status) or may hold
+	// one (index.html.bak). For any other file an HTML page in its place is the site
+	// answering, not the file.
+	HTML bool
 }
 
 // Prober requests candidate files and tells a real hit from a server that answers for
@@ -89,7 +94,7 @@ func (p Prober) Sweep(baseUrl string, candidates []Candidate) Analysis {
 func (p Prober) baseline(client *http.Client, baseUrl string) baseline {
 	base := baseline{statuses: map[int]bool{}}
 	for _, probe := range []string{"/" + randomToken(), "/" + randomToken() + ".txt", "/" + randomToken() + ".bak"} {
-		status, _, body, ok := p.fetch(client, baseUrl+probe)
+		status, _, body, _, ok := p.fetch(client, baseUrl+probe)
 		if !ok {
 			continue
 		}
@@ -104,8 +109,14 @@ func (p Prober) baseline(client *http.Client, baseUrl string) baseline {
 
 // probe requests one candidate and classifies the answer against the baseline.
 func (p Prober) probe(client *http.Client, baseUrl string, candidate Candidate, base baseline) (Exposure, bool) {
-	status, contentType, body, ok := p.fetch(client, baseUrl+candidate.Path)
+	status, contentType, body, finalPath, ok := p.fetch(client, baseUrl+candidate.Path)
 	if !ok {
+		return Exposure{}, false
+	}
+
+	// A redirect to another path, such as a server sending every dotfile to the home page,
+	// answers with that page, not the file
+	if finalPath != candidate.Path {
 		return Exposure{}, false
 	}
 
@@ -124,6 +135,11 @@ func (p Prober) probe(client *http.Client, baseUrl string, candidate Candidate, 
 		if base.soft200 && similarSize(len(body), base.soft200Size, p.SoftMatchPercent) {
 			return Exposure{}, false
 		}
+		// An empty answer discloses nothing, and an HTML page in place of a file that is not
+		// one is the site speaking - a firewall's block page, a login form - not the file
+		if len(body) == 0 || (!candidate.HTML && looksLikeHTML(body)) {
+			return Exposure{}, false
+		}
 		return exposure, true
 	case http.StatusUnauthorized, http.StatusForbidden:
 		// The file exists but is access-controlled — only a signal if the server does not
@@ -138,15 +154,27 @@ func (p Prober) probe(client *http.Client, baseUrl string, candidate Candidate, 
 	}
 }
 
-// fetch requests a URL and returns its status, its content type and the first MaxBodyBytes
-// of its body.
-func (p Prober) fetch(client *http.Client, target string) (int, string, string, bool) {
+// fetch requests a URL and returns its status, its content type, the first MaxBodyBytes of
+// its body and the path that finally answered, after any redirects.
+func (p Prober) fetch(client *http.Client, target string) (int, string, string, string, bool) {
 	// A body that failed to read still leaves a status worth classifying
 	page, _ := SiteTests.Fetch(client, target, p.MaxBodyBytes)
 	if page.Status == 0 {
-		return 0, "", "", false
+		return 0, "", "", "", false
 	}
-	return page.Status, page.Header.Get("Content-Type"), string(page.Body), true
+	finalPath := ""
+	if page.URL != nil {
+		finalPath = page.URL.Path
+	}
+	return page.Status, page.Header.Get("Content-Type"), string(page.Body), finalPath, true
+}
+
+// looksLikeHTML reports whether a body is an HTML page: it opens, after any whitespace or
+// byte order mark, with a doctype or an <html> element. The content type is not consulted,
+// because servers label files they do not know with whatever default they are configured with.
+func looksLikeHTML(body string) bool {
+	start := strings.ToLower(strings.TrimLeft(strings.TrimPrefix(body, "\ufeff"), " \t\r\n"))
+	return strings.HasPrefix(start, "<!doctype html") || strings.HasPrefix(start, "<html")
 }
 
 // similarSize reports whether two body lengths are within percent of each other, which is how

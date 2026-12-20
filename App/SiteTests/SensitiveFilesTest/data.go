@@ -29,3 +29,16 @@ func severityFor(category string) SiteTests.ThreatLevel {
 	}
 	return SiteTests.Low
 }
+
+// htmlFiles are the files of the shared list that are HTML pages themselves or backups of
+// one. For every other file, an HTML page served in its place is the site's own answer - a
+// firewall block page, a login form, a catch-all route - and not the file.
+var htmlFiles = map[string]bool{
+	"/phpinfo.php":    true,
+	"/info.php":       true,
+	"/test.php":       true,
+	"/server-status":  true,
+	"/server-info":    true,
+	"/index.php.bak":  true,
+	"/index.html.bak": true,
+}

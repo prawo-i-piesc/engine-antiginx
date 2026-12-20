@@ -30,7 +30,12 @@ information, logs and development artefacts.
 3. **Classify against the baseline**, so a server that answers for everything is not mistaken
    for one leaking files:
    - `200` → **readable**, unless the server soft-404s and the body is within 5% of the
-     soft-404 page's length, in which case it is treated as a miss.
+     soft-404 page's length, in which case it is treated as a miss. An empty body discloses
+     nothing and is a miss too, and so is an HTML page served in place of a file that is not
+     one (`htmlFiles` in `data.go` lists the few that are, such as `phpinfo.php`): that is a
+     firewall's block page or a login form, not the file.
+   - a redirect to another path → not found: a server sending every dotfile to the home page
+     answers with that page, not the file.
    - `401` / `403` → **present but access-controlled**, but only when that status is not what
      the server returns for missing paths anyway. A reachable `.git/config` blocked by a
      `403` still proves the repository is there.
@@ -80,7 +85,7 @@ severity scale.
 |---|---|
 | `config.go` | Identity constants, probe timeout, size and concurrency limits, the soft-404 window and certainty levels. |
 | `core.go` | `New()`, converting the shared list into candidates and wiring the severity map and limits into the sweep. |
-| `data.go` | The category-to-severity map — this test's judgement, kept out of the shared list. |
+| `data.go` | The category-to-severity map — this test's judgement, kept out of the shared list — and the files that are HTML pages themselves. |
 | `modules/prober.go` | Baselining, the concurrent sweep, classification, grading and the description. |
 | `core_test.go`, `modules/prober_test.go` | Tests of the candidate list and the grading, and of the sweep against honest-404, soft-404 and forbid-everything servers. |
 

@@ -18,10 +18,10 @@ var testProber = Prober{
 }
 
 var testCandidates = []Candidate{
-	{"/.env", "Secrets & Configuration"},
-	{"/.git/config", "Version Control"},
-	{"/backup.zip", "Backup"},
-	{"/phpinfo.php", "Server Information"},
+	{Path: "/.env", Category: "Secrets & Configuration"},
+	{Path: "/.git/config", Category: "Version Control"},
+	{Path: "/backup.zip", Category: "Backup"},
+	{Path: "/phpinfo.php", Category: "Server Information", HTML: true},
 }
 
 func paths(exposures []Exposure) map[string]Exposure {
@@ -151,6 +151,50 @@ func TestSimilarSize(t *testing.T) {
 	for _, c := range cases {
 		if got := similarSize(c.a, c.b, c.percent); got != c.want {
 			t.Errorf("similarSize(%d,%d,%d) = %v, want %v", c.a, c.b, c.percent, got, c.want)
+		}
+	}
+}
+
+// Answers that are the site speaking, not the file: a redirect of every dotfile to the home
+// page, a firewall's block page served with 200, and an empty 200. An HTML page still counts
+// for a file that is one, such as phpinfo.php.
+func TestSweepIgnoresAnswersThatAreNotTheFile(t *testing.T) {
+	t.Setenv(SSRF.AllowPrivateEnv, "true")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			_, _ = w.Write([]byte("<!doctype html><html><body>Shop home page</body></html>"))
+		case "/.git/config":
+			http.Redirect(w, r, "/", http.StatusMovedPermanently)
+		case "/.env":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte("\n  <HTML><body><h1>Request blocked</h1></body></html>"))
+		case "/backup.zip":
+			w.WriteHeader(http.StatusOK)
+		case "/phpinfo.php":
+			_, _ = w.Write([]byte("<!DOCTYPE html><html><body><h1>PHP Version 8.3.1</h1></body></html>"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	analysis := testProber.Sweep(srv.URL, testCandidates)
+	if len(analysis.Exposures) != 1 || analysis.Exposures[0].Path != "/phpinfo.php" {
+		t.Fatalf("got %+v, want only /phpinfo.php", analysis.Exposures)
+	}
+}
+
+func TestLooksLikeHTML(t *testing.T) {
+	for body, want := range map[string]bool{
+		"<!DOCTYPE html><html>":                 true,
+		"\ufeff \n<html lang=\"pl\">":           true,
+		"DB_PASSWORD=x":                         false,
+		"[core]\n\trepositoryformatversion = 0": false,
+		"<?xml version=\"1.0\"?>":               false,
+	} {
+		if got := looksLikeHTML(body); got != want {
+			t.Errorf("looksLikeHTML(%q) = %v, want %v", body, got, want)
 		}
 	}
 }
