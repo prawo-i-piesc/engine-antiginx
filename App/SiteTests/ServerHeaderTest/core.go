@@ -102,10 +102,11 @@ func analyzeServerHeaders(headers http.Header) *ServerHeaderAnalysis {
 		Unattributed:    []string{},
 	}
 
-	// Read in the fixed header order, so the report does not depend on map order
+	// Read in the fixed header order, so the report does not depend on map order. A header
+	// sent more than once is read in full: Plesk, for one, sends X-Powered-By twice
 	technologies := []string{}
 	for _, headerName := range exposureHeaderNames {
-		headerValue := headers.Get(headerName)
+		headerValue := strings.Join(SiteTests.SplitHeaderList(strings.Join(headers.Values(headerName), "\n"), "\n"), ", ")
 		if headerValue == "" {
 			continue
 		}

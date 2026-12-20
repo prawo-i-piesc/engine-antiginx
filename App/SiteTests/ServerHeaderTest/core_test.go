@@ -81,6 +81,44 @@ func TestCVEGradeRaisesLevel(t *testing.T) {
 	}
 }
 
+// A header sent twice is read in full: Plesk sends its own X-Powered-By after PHP's.
+func TestRepeatedHeaderIsReadInFull(t *testing.T) {
+	offline(t, nil)
+	header := http.Header{}
+	header.Add("X-Powered-By", "PHP/8.1.2")
+	header.Add("X-Powered-By", "PleskLin")
+	result := New().RunTest(SiteTests.ResponseTestParams{Response: &http.Response{Header: header}})
+	analysis := result.Metadata.(*ServerHeaderAnalysis)
+	if !slices.Equal(analysis.Technologies, []string{"PHP", "Plesk"}) {
+		t.Errorf("technologies %v, want both X-Powered-By values read", analysis.Technologies)
+	}
+	if analysis.HeaderDetails["X-Powered-By"] != "PHP/8.1.2, PleskLin" || analysis.TotalExposures != 1 {
+		t.Errorf("header details %v with %d exposures, want one header holding both values",
+			analysis.HeaderDetails, analysis.TotalExposures)
+	}
+}
+
+// Tomcat's connector banner is not an Apache HTTP Server release, so it is not looked up as
+// one, and the NVD is asked about the upstream release, not the distribution's package.
+func TestOnlyTheDisclosedReleaseIsLookedUp(t *testing.T) {
+	asked := []string{}
+	original := lookupRelease
+	lookupRelease = func(technology string, version string) (*CVE.VulnerabilityAssessment, error) {
+		asked = append(asked, technology+" "+version)
+		return &CVE.VulnerabilityAssessment{Technology: technology, Version: version, RiskLevel: CVE.SeverityNone}, nil
+	}
+	t.Cleanup(func() { lookupRelease = original })
+
+	run(map[string]string{"Server": "Apache-Coyote/1.1", "X-Powered-By": "PHP/7.4.3-4ubuntu2.19"})
+	if !slices.Equal(asked, []string{"PHP 7.4.3"}) {
+		t.Errorf("NVD asked about %v, want only PHP 7.4.3", asked)
+	}
+	run(map[string]string{"Server": "Apache mod_fcgid/2.3.9"})
+	if len(asked) != 1 {
+		t.Errorf("NVD asked about %v, a mod_fcgid version is not an Apache release", asked[1:])
+	}
+}
+
 func TestDescriptionCountsHeaders(t *testing.T) {
 	offline(t, nil)
 	result := run(map[string]string{"Server": "nginx/1.18.0", "X-Powered-By": "PHP/8.1", "X-Cache": "HIT"})

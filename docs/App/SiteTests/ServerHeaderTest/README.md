@@ -21,17 +21,24 @@ go run ./App/main.go test --target example.com --tests serv-h-a
 
 ## How it works
 
-1. Read the headers listed in `data.go` from the response.
+1. Read the headers listed in `data.go` from the response. A header sent more than once is
+   read in full, its values joined with commas — Plesk, for one, sends `X-Powered-By: PleskLin`
+   after PHP's own `X-Powered-By`.
 2. For each non-empty one, match its value against the signature table
-   (`modules/technologydetection.go`) to name the technology, and extract the version from
-   whichever format the vendor used — `nginx/1.18.0`, `PHP-7.4.3`, `Apache v2.4.41` and
-   bare `IIS 10.0` all parse.
-3. For every disclosed release of a technology with a verified CPE product, ask NVD for the
+   (`modules/technologydetection.go`) to name the technology. A keyword found only inside a
+   longer keyword that also matched does not count, so `Apache-Coyote/1.1` names Tomcat's
+   connector, not the Apache HTTP Server 1.1.
+3. Take the version that directly follows the technology's name, in whichever format the
+   vendor used — `nginx/1.18.0`, `PHP-7.4.3`, `Apache v2.4.41` and bare `IIS 10.0` all parse.
+   A number further along belongs to something else (`Apache mod_fcgid/2.3.9` discloses no
+   Apache release), and only the dotted numeric part is kept, so a distribution's package
+   revision is dropped: `PHP/7.4.3-4ubuntu2.19` is looked up as PHP 7.4.3.
+4. For every disclosed release of a technology with a verified CPE product, ask NVD for the
    CVEs it records as affecting that release ([`App/CVE`](../../CVE/README.md)): a lookup by
    CPE, so version ranges decide, not a keyword search. A technology disclosed without a
    release number, or without a CPE product, gets no CVEs — the CVEs filed against nginx
    over the years say nothing about the nginx a site runs — and costs no NVD request.
-4. Grade the response by the worse of two things (`modules/cveseverity.go`):
+5. Grade the response by the worse of two things (`modules/cveseverity.go`):
    - **Disclosure** (information exposure, CWE-200): Info for one or two exposing headers,
      Low from three, Medium from five; a disclosed release number is at least Low, since it
      is what an attacker looks up.
@@ -76,10 +83,11 @@ description says the CVEs could not be checked.
 |---|---|
 | `config.go` | What tunes it: identity constants, thresholds and confidence levels. |
 | `core.go` | The test itself: `New()`, the orchestration and the assembled verdict. |
-| `core_test.go` | Unit tests for grading, the description and the metadata, with the NVD lookup replaced so they run offline. |
+| `core_test.go` | Unit tests for grading, the description, the metadata, repeated headers and which releases are looked up, with the NVD lookup replaced so they run offline. |
 | `data.go` | The header list and the signature tables that map a header value to a technology. Teaching the engine a new framework is a matter of adding a row here. |
 | `modules/cveseverity.go` | Translates an NVD vulnerability assessment into a threat level. |
-| `modules/technologydetection.go` | Matches header values against the signature tables and extracts version numbers from the formats vendors actually use (`nginx/1.18.0`, `PHP-7.4.3`, `Apache v2.4.41`). |
+| `modules/technologydetection.go` | Matches header values against the signature tables and extracts the version that follows a product's name in the formats vendors actually use (`nginx/1.18.0`, `PHP-7.4.3`, `Apache v2.4.41`). |
+| `modules/technologydetection_test.go` | Unit tests for version extraction and for keywords that lie inside longer ones. |
 
 ## Notes
 

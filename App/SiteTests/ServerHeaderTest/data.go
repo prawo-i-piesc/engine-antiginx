@@ -54,7 +54,8 @@ var exposureHeaderNames = []string{
 
 // technologySignatures map a header to the technologies its value can name, keyed by the
 // lowercase header name. Keywords are matched as substrings of the lowercased value, so each
-// is specific enough not to occur inside an unrelated product name.
+// is specific enough not to occur inside an unrelated product name; a keyword found only
+// inside a longer one that also matched ("apache" in "apache-coyote") is not counted.
 var technologySignatures = map[string][]modules.Signature{
 	"server": {
 		// General-purpose web servers
@@ -70,7 +71,9 @@ var technologySignatures = map[string][]modules.Signature{
 		{Keyword: "ibm_http_server", Technology: "IBM HTTP Server", VersionToken: "ibm_http_server"},
 
 		// Application servers and runtimes
-		{Keyword: "apache-coyote", Technology: "Apache Tomcat"},
+		{Keyword: "apache-coyote", Technology: "Apache Tomcat"}, // the connector's own version, not Tomcat's
+		{Keyword: "apache tomcat", Technology: "Apache Tomcat", VersionToken: "apache tomcat"},
+		{Keyword: "tomcat", Technology: "Apache Tomcat", VersionToken: "tomcat"},
 		{Keyword: "jetty", Technology: "Jetty", VersionToken: "jetty"},
 		{Keyword: "glassfish", Technology: "GlassFish", VersionToken: "glassfish"},
 		{Keyword: "wildfly", Technology: "WildFly", VersionToken: "wildfly"},
@@ -80,6 +83,7 @@ var technologySignatures = map[string][]modules.Signature{
 		{Keyword: "kestrel", Technology: "Kestrel"},
 		{Keyword: "cowboy", Technology: "Cowboy"},
 		{Keyword: "phusion_passenger", Technology: "Phusion Passenger", VersionToken: "phusion_passenger"},
+		{Keyword: "phusion passenger", Technology: "Phusion Passenger", VersionToken: "phusion passenger"},
 		{Keyword: "gunicorn", Technology: "Gunicorn", VersionToken: "gunicorn"},
 		{Keyword: "uvicorn", Technology: "Uvicorn", VersionToken: "uvicorn"},
 		{Keyword: "hypercorn", Technology: "Hypercorn", VersionToken: "hypercorn"},
