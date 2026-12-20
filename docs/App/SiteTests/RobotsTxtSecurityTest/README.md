@@ -30,7 +30,8 @@ go run ./App/main.go test --target example.com --tests robots-txt
 
 1. Request `/robots.txt` from the target, over its own SSRF-protected connection, reading
    at most 500 KiB — where Google stops parsing as well.
-2. Parse it line by line: comments are dropped, directive names are case-insensitive, empty
+2. Parse it line by line: a leading UTF-8 byte order mark is skipped, comments are dropped,
+   directive names are case-insensitive, empty
    `Disallow:` lines (which disallow nothing) and repeated rules are skipped. Other
    directives — `User-agent`, `Sitemap`, `Crawl-delay` — are ignored.
 3. Match each rule's path against the shared `SensitivePaths` files and
@@ -42,7 +43,9 @@ go run ./App/main.go test --target example.com --tests robots-txt
      documentation rather than as an API endpoint, whatever the map order.
 4. Mark each matching `Allow` as exposed, unless it lies under a disallowed sensitive path —
    WordPress's default `Disallow: /wp-admin/` + `Allow: /wp-admin/admin-ajax.php` only
-   narrows the Disallow, while `Disallow: /` + `Allow: /admin/` opens the admin area.
+   narrows the Disallow, while `Disallow: /` + `Allow: /admin/` opens the admin area. Rule
+   paths match case-sensitively (RFC 9309, section 2.2.2), so `Allow: /admin/public` is not
+   a carve-out of `Disallow: /Admin/`.
 5. Grade on the kind of finding: Info when rules only name sensitive paths, Low when an `Allow` exposes one.
 
 ## What it reports

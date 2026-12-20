@@ -135,3 +135,25 @@ func TestAnalyzeMissingRobotsTxt(t *testing.T) {
 		t.Errorf("missing robots.txt graded %v, want None", got)
 	}
 }
+
+// A byte order mark before the first rule does not hide it.
+func TestParseSkipsByteOrderMark(t *testing.T) {
+	rules := parseRobots("\ufeffDisallow: /admin/\nAllow: /public/")
+	if len(rules) != 2 || rules[0].path != "/admin/" {
+		t.Errorf("got %+v, want the first rule read", rules)
+	}
+}
+
+// Rule paths match case-sensitively, so an Allow under /admin/ is not a carve-out of a
+// Disallow of /Admin/: crawlers are invited into /admin/.
+func TestCarveOutIsCaseSensitive(t *testing.T) {
+	matcher := Fetcher{DangerousPatterns: map[string]string{`/admin`: "Administrative Interface"}}
+	analysis := matcher.match(parseRobots("Disallow: /Admin/\nAllow: /admin/public"), RobotsAnalysis{RobotsAccessible: true})
+	if analysis.TotalExposed != 1 {
+		t.Errorf("got %+v, want the Allow reported as exposing /admin/", analysis.DangerousRules)
+	}
+	analysis = matcher.match(parseRobots("Disallow: /admin/\nAllow: /admin/public"), RobotsAnalysis{RobotsAccessible: true})
+	if analysis.TotalExposed != 0 {
+		t.Errorf("got %+v, want the Allow read as a carve-out", analysis.DangerousRules)
+	}
+}

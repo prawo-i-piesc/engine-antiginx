@@ -74,6 +74,10 @@ func parseRobots(content string) []rawRule {
 	rules := []rawRule{}
 	seen := map[rawRule]struct{}{}
 
+	// A UTF-8 byte order mark before the first line is not part of the first rule; the file is
+	// UTF-8 (RFC 9309, section 2.3) and crawlers such as Google skip the mark
+	content = strings.TrimPrefix(content, "\ufeff")
+
 	scanner := bufio.NewScanner(strings.NewReader(content))
 	scanner.Buffer(make([]byte, 0, 64*1024), len(content)+1)
 	for scanner.Scan() {
@@ -144,7 +148,7 @@ func (f Fetcher) match(rules []rawRule, analysis RobotsAnalysis) RobotsAnalysis 
 		}
 		rule.Exposed = true
 		for _, base := range disallowedSensitive {
-			if base != "" && strings.HasPrefix(strings.ToLower(rule.Path), base) {
+			if base != "" && strings.HasPrefix(rule.Path, base) {
 				rule.Exposed = false
 				break
 			}
@@ -159,11 +163,12 @@ func (f Fetcher) match(rules []rawRule, analysis RobotsAnalysis) RobotsAnalysis 
 }
 
 // ruleBase is the literal prefix of a rule path, up to its first wildcard or end anchor.
+// Rule paths match case-sensitively (RFC 9309, section 2.2.2), so the case is kept.
 func ruleBase(path string) string {
 	if index := strings.IndexAny(path, "*$"); index >= 0 {
 		path = path[:index]
 	}
-	return strings.ToLower(path)
+	return path
 }
 
 // EvaluateThreat grades what the file lets an attacker do. robots.txt is public by design,
