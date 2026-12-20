@@ -26,6 +26,11 @@ func TestReferrerPolicyFixtures(t *testing.T) {
 		{"no_referrer.http", SiteTests.None, []string{"'no-referrer'", "excellent privacy protection"}},
 		// The browser applies the last policy it understands
 		{"fallback_list.http", SiteTests.None, []string{"configured with 'strict-origin-when-cross-origin' (no-referrer, strict-origin-when-cross-origin)"}},
+		// A <meta name="referrer"> element is applied after the header and replaces it
+		{"meta_overrides_header.http", SiteTests.Low, []string{"configured with 'unsafe-url' by a <meta name=\"referrer\"> element, which overrides the header", "WARNING"}},
+		{"meta_only.http", SiteTests.None, []string{"configured with 'no-referrer' by a <meta name=\"referrer\"> element"}},
+		{"meta_legacy_keyword.http", SiteTests.Low, []string{"configured with 'unsafe-url' by a <meta"}},
+		{"meta_in_comment_and_script.http", SiteTests.Info, []string{"Missing Referrer-Policy header"}},
 		{"valid_with_unknown_token.http", SiteTests.None, []string{"Invalid Referrer-Policy values detected: bogus-policy.", "configured with 'no-referrer'"}},
 	}
 	for _, c := range cases {

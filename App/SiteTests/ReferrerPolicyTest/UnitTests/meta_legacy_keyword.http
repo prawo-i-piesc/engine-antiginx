@@ -1,0 +1,4 @@
+HTTP/1.1 200 OK
+Content-Type: text/html; charset=utf-8
+
+<html><head><meta content="always" name="Referrer"></head><body>The legacy keyword always is unsafe-url</body></html>

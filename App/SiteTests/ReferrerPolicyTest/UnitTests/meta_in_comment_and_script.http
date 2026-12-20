@@ -1,0 +1,4 @@
+HTTP/1.1 200 OK
+Content-Type: text/html; charset=utf-8
+
+<html><head><!-- <meta name="referrer" content="no-referrer"> --><script>var t = "<meta name=\"referrer\" content=\"no-referrer\">";</script></head><body>Meta elements in a comment and a script are not markup</body></html>

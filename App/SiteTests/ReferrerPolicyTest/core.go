@@ -7,18 +7,6 @@ import (
 	"strings"
 )
 
-// check wires this test's analysis stages into the shared single-header test shape.
-var check = SiteTests.HeaderTest[ReferrerPolicyAnalysis]{
-	Name:               TestName,
-	Header:             "Referrer-Policy",
-	MissingLevel:       SiteTests.Info,
-	MissingDescription: missingDescription,
-	Certainty:          Certainty,
-	Analyze:            analyzeReferrerPolicyHeader,
-	Evaluate:           evaluateReferrerPolicyThreatLevel,
-	Describe:           generateReferrerPolicyDescription,
-}
-
 // New creates a new ResponseTest that analyzes Referrer-Policy header configuration.
 func New() *SiteTests.ResponseTest {
 	return &SiteTests.ResponseTest{
@@ -26,7 +14,33 @@ func New() *SiteTests.ResponseTest {
 		Name:        TestName,
 		Description: TestDescription,
 		Category:    TestCategory,
-		RunTest:     check.Run,
+		RunTest:     runTest,
+	}
+}
+
+// runTest grades the policy the browser applies to the page: the last policy it recognises
+// in the Referrer-Policy header, every line of it joined as one list, then replaced by each
+// <meta name="referrer"> element the page carries, which the browser applies afterwards.
+func runTest(params SiteTests.ResponseTestParams) SiteTests.TestResult {
+	header := strings.Join(params.Response.Header.Values("Referrer-Policy"), ", ")
+	metas := metaPolicies(params.Body)
+	if strings.TrimSpace(header) == "" && len(metas) == 0 {
+		return SiteTests.TestResult{
+			Name:        TestName,
+			Certainty:   100,
+			ThreatLevel: SiteTests.Info,
+			Metadata:    nil,
+			Description: missingDescription,
+		}
+	}
+
+	analysis := analyzeReferrerPolicy(header, metas)
+	return SiteTests.TestResult{
+		Name:        TestName,
+		Certainty:   Certainty,
+		ThreatLevel: evaluateReferrerPolicyThreatLevel(analysis),
+		Metadata:    analysis,
+		Description: generateReferrerPolicyDescription(analysis),
 	}
 }
 
@@ -38,9 +52,37 @@ type ReferrerPolicyAnalysis struct {
 	EffectivePolicy string   `json:"effective_policy"` // The last valid policy, which browsers apply
 	HasUnsafe       bool     `json:"has_unsafe"`       // Whether unsafe-url appears among the valid policies
 	InvalidPolicies []string `json:"invalid_policies"` // Values that are not a policy, as sent
-	Policies        []string `json:"policies"`         // The valid policies, normalized, in header order
-	PolicyCount     int      `json:"policy_count"`     // How many valid policies there are
-	RawHeader       string   `json:"raw_header"`       // The value as sent
+	MetaPolicies    []string `json:"meta_policies"`    // Policies set by <meta name="referrer">, normalized, in page order
+	Policies        []string `json:"policies"`         // The valid header policies, normalized, in header order
+	PolicyCount     int      `json:"policy_count"`     // How many valid header policies there are
+	PolicySource    string   `json:"policy_source"`    // Where the effective policy comes from: header or meta
+	RawHeader       string   `json:"raw_header"`       // The header value as sent, every line joined
+}
+
+// analyzeReferrerPolicy reads the header list and then the page's <meta> policies, each valid
+// one replacing the effective policy, as the browser applies them.
+func analyzeReferrerPolicy(header string, metas []string) ReferrerPolicyAnalysis {
+	analysis := analyzeReferrerPolicyHeader(header)
+	if analysis.EffectivePolicy != "" {
+		analysis.PolicySource = sourceHeader
+	}
+	for _, value := range metas {
+		policy := SiteTests.NormalizeHeaderValue(value)
+		if mapped, legacy := legacyMetaPolicies[policy]; legacy {
+			policy = mapped
+		}
+		if !validPolicies[policy] {
+			analysis.InvalidPolicies = append(analysis.InvalidPolicies, strings.TrimSpace(value))
+			continue
+		}
+		analysis.MetaPolicies = append(analysis.MetaPolicies, policy)
+		analysis.EffectivePolicy = policy
+		analysis.PolicySource = sourceMeta
+		if policy == "unsafe-url" {
+			analysis.HasUnsafe = true
+		}
+	}
+	return analysis
 }
 
 // analyzeReferrerPolicyHeader parses the Referrer-Policy header value and extracts policy
@@ -87,7 +129,6 @@ func analyzeReferrerPolicyHeader(referrerPolicyHeader string) ReferrerPolicyAnal
 // Policy configuration quality.
 func evaluateReferrerPolicyThreatLevel(metadata ReferrerPolicyAnalysis) SiteTests.ThreatLevel {
 	effectivePolicy := metadata.EffectivePolicy
-	hasUnsafe := metadata.HasUnsafe
 
 	// Only unrecognised values: the browser ignores them and applies its default
 	// (strict-origin-when-cross-origin in current browsers), exactly as for a missing header
@@ -96,7 +137,7 @@ func evaluateReferrerPolicyThreatLevel(metadata ReferrerPolicyAnalysis) SiteTest
 	}
 
 	// Check for unsafe configurations
-	if hasUnsafe && effectivePolicy == "unsafe-url" {
+	if effectivePolicy == "unsafe-url" {
 		return SiteTests.Low
 	}
 
@@ -137,7 +178,6 @@ func evaluateReferrerPolicyThreatLevel(metadata ReferrerPolicyAnalysis) SiteTest
 // Policy analysis results, including findings, risks, and recommendations.
 func generateReferrerPolicyDescription(metadata ReferrerPolicyAnalysis) string {
 	effectivePolicy := metadata.EffectivePolicy
-	hasUnsafe := metadata.HasUnsafe
 	policyCount := metadata.PolicyCount
 	policies := metadata.Policies
 	invalidPolicies := metadata.InvalidPolicies
@@ -161,6 +201,10 @@ func generateReferrerPolicyDescription(metadata ReferrerPolicyAnalysis) string {
 	description.WriteString("Referrer-Policy configured with '")
 	description.WriteString(effectivePolicy)
 	description.WriteString("'")
+
+	if metadata.PolicySource == sourceMeta {
+		description.WriteString(" by a <meta name=\"referrer\"> element, which overrides the header")
+	}
 
 	// Add multiple policies note if applicable
 	if policyCount > 1 {
@@ -201,8 +245,9 @@ func generateReferrerPolicyDescription(metadata ReferrerPolicyAnalysis) string {
 		description.WriteString("unrecognized policy configuration.")
 	}
 
-	// Add warnings for specific issues
-	if hasUnsafe {
+	// Warn only about the policy the browser applies: an unsafe-url followed by a policy the
+	// browser recognises is never used
+	if effectivePolicy == "unsafe-url" {
 		description.WriteString(" WARNING: Contains 'unsafe-url' policy, which sends full URLs to every destination.")
 	}
 

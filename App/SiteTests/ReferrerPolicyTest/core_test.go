@@ -36,6 +36,8 @@ func TestReferrerPolicyGrading(t *testing.T) {
 		{"no-referrer, unsafe-url", SiteTests.Low, "'unsafe-url' (no-referrer, unsafe-url)"},
 		{"origin, same-origin, strict-origin", SiteTests.None, "Consider simplifying"},
 		{",", SiteTests.Info, "No valid Referrer-Policy found"},
+		// unsafe-url before a policy the browser recognises is never applied
+		{"unsafe-url, no-referrer", SiteTests.None, "configured with 'no-referrer' (unsafe-url, no-referrer)"},
 	}
 	for _, c := range cases {
 		result := run(c.value)
@@ -45,6 +47,23 @@ func TestReferrerPolicyGrading(t *testing.T) {
 		if !strings.Contains(result.Description, c.contains) {
 			t.Errorf("%q described as %q, want it to mention %q", c.value, result.Description, c.contains)
 		}
+	}
+}
+
+// Header lines form one list: the browser applies the last policy across all of them.
+func TestReferrerPolicyAcrossHeaderLines(t *testing.T) {
+	header := http.Header{}
+	header.Add("Referrer-Policy", "no-referrer")
+	header.Add("Referrer-Policy", "unsafe-url")
+	result := New().RunTest(SiteTests.ResponseTestParams{Response: &http.Response{Header: header}})
+	if result.ThreatLevel != SiteTests.Low || !strings.Contains(result.Description, "configured with 'unsafe-url'") {
+		t.Errorf("two header lines graded %v: %q", result.ThreatLevel, result.Description)
+	}
+}
+
+func TestUnsafeURLNotAppliedIsNotWarned(t *testing.T) {
+	if result := run("unsafe-url, no-referrer"); strings.Contains(result.Description, "WARNING") {
+		t.Errorf("warns about a policy the browser does not apply: %q", result.Description)
 	}
 }
 

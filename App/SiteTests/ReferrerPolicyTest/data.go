@@ -11,3 +11,12 @@ var validPolicies = map[string]bool{
 	"strict-origin-when-cross-origin": true,
 	"unsafe-url":                      true,
 }
+
+// legacyMetaPolicies are the older keywords a <meta name="referrer"> element may still use,
+// mapped to the policy the browser applies for each (HTML, "Standard metadata names").
+var legacyMetaPolicies = map[string]string{
+	"never":                   "no-referrer",
+	"default":                 "strict-origin-when-cross-origin",
+	"always":                  "unsafe-url",
+	"origin-when-crossorigin": "origin-when-cross-origin",
+}

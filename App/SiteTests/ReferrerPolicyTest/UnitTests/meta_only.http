@@ -1,0 +1,4 @@
+HTTP/1.1 200 OK
+Content-Type: text/html; charset=utf-8
+
+<html><head><meta name="referrer" content="no-referrer"></head><body>The policy set by a meta element alone</body></html>
