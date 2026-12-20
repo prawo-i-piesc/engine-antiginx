@@ -204,7 +204,7 @@ func generatePermissionsPolicyDescription(metadata PermissionsPolicyAnalysis) st
 		description.WriteString(". Good security configuration")
 	case SiteTests.Low:
 		if totalDirectives < minimalPolicyDirectives {
-			description.WriteString(". Minimal policy - most browser features are left unrestricted")
+			description.WriteString(". Minimal policy - most browser features are left at their default allowlists")
 		}
 	}
 
