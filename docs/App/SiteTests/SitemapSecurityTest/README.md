@@ -23,8 +23,15 @@ go run ./App/main.go test --target example.com --tests sitemap
 ## How it works
 
 1. Request `/sitemap.xml` from the target, over its own connection, reading at most 10 MiB
-   of it (`MaxBodyBytes` in `config.go`).
-2. Parse the XML and collect every distinct `<loc>` it declares.
+   of it (`MaxBodyBytes` in `config.go`). A gzip-compressed file is decompressed. A response
+   that is neither a `<urlset>` nor a `<sitemapindex>` — such as the HTML page a catch-all
+   route serves for any path — is not a sitemap and counts as none.
+2. Collect every distinct `<loc>` it declares, unwrapping `<![CDATA[...]]>` and decoding XML
+   entities such as `&amp;`. When the file is a sitemap index, as WordPress, Yoast and
+   Shopify publish, its `<loc>` entries are further sitemaps: up to 20 of them
+   (`MaxChildSitemaps`) on the scanned site are read, 4 at a time, and their URLs are the
+   ones analysed. Sitemaps on another site, over the limit or unreachable are counted as
+   not read, and a nested index is not followed.
 3. Match the path of each URL — not its hostname, so `dev.example.com` or `api.example.com`
    is not a finding — against the shared `SensitivePaths` files and `SensitivePaths.Locations`
    fragments, using the same `SensitivePaths.Matcher` as the robots.txt test:
@@ -41,6 +48,9 @@ go run ./App/main.go test --target example.com --tests sitemap
 | Field | Meaning |
 |---|---|
 | `sitemap_accessible` | Whether a sitemap was found at all |
+| `sitemap_index` | Whether `/sitemap.xml` is an index of further sitemaps |
+| `sitemaps_read` | Sitemap files whose URLs were analysed |
+| `sitemaps_skipped` | Sitemaps of the index left unread |
 | `total_urls` | How many distinct URLs it declares |
 | `dangerous_paths` | The ones that matched, in sitemap order, each with its `url`, the `pattern` it matched and that pattern's `category` |
 | `total_dangerous` | How many matched |

@@ -20,6 +20,13 @@ const (
 	MaxBodyBytes = 10 * 1024 * 1024
 )
 
+// A sitemap index lists further sitemaps: at most MaxChildSitemaps of them are read,
+// ChildConcurrency at a time, so a site with thousands of sitemaps cannot stretch the scan.
+const (
+	MaxChildSitemaps = 20
+	ChildConcurrency = 4
+)
+
 // Certainty reported with every result. Matching is by path fragment, so a hit is very
 // likely, but not certain, to point at something sensitive.
 const Certainty = 90

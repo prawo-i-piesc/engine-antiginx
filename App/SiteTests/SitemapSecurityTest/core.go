@@ -16,6 +16,8 @@ var fetcher = modules.Fetcher{
 	DangerousPatterns: SensitivePaths.Merge(SensitivePaths.AsPatterns(), SensitivePaths.Locations),
 	Timeout:           FetchTimeout,
 	MaxBodyBytes:      MaxBodyBytes,
+	MaxChildSitemaps:  MaxChildSitemaps,
+	ChildConcurrency:  ChildConcurrency,
 }
 
 // New creates a new security test that analyzes sitemap.xml for dangerous path exposure

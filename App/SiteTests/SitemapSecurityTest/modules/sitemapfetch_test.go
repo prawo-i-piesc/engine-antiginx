@@ -3,6 +3,8 @@ package modules
 import (
 	"Engine-AntiGinx/App/SSRF"
 	"Engine-AntiGinx/App/SiteTests"
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -19,8 +21,10 @@ var testFetcher = Fetcher{
 		`/test`:     "Development Path",
 		`/backup`:   "Backup Location",
 	},
-	Timeout:      2 * time.Second,
-	MaxBodyBytes: 1024 * 1024,
+	Timeout:          2 * time.Second,
+	MaxBodyBytes:     1024 * 1024,
+	MaxChildSitemaps: 2,
+	ChildConcurrency: 2,
 }
 
 func TestMatchUsesPathAndMostSpecificPattern(t *testing.T) {
@@ -103,5 +107,50 @@ func TestDescribeIsStable(t *testing.T) {
 	}
 	if strings.Index(first, "Administrative") > strings.Index(first, "Backup") {
 		t.Errorf("categories not sorted:\n%s", first)
+	}
+}
+
+func TestExtractUnwrapsCDATAAndEntities(t *testing.T) {
+	got := extractUrlsFromSitemap(`<urlset><url><loc><![CDATA[https://example.com/a?x=1&y=2]]></loc></url>
+		<url><loc>https://example.com/b?x=1&amp;y=2</loc></url></urlset>`)
+	if len(got) != 2 || got[0] != "https://example.com/a?x=1&y=2" || got[1] != "https://example.com/b?x=1&y=2" {
+		t.Errorf("got %q", got)
+	}
+}
+
+// The children of a sitemap index are read up to the limit, gzip-compressed or not; a nested
+// index and a child on another site are not followed.
+func TestAnalyzeFollowsSitemapIndex(t *testing.T) {
+	t.Setenv(SSRF.AllowPrivateEnv, "true")
+	var compressed bytes.Buffer
+	writer := gzip.NewWriter(&compressed)
+	_, _ = writer.Write([]byte(`<urlset><url><loc>https://example.com/backup/site.zip</loc></url></urlset>`))
+	_ = writer.Close()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/sitemap.xml":
+			_, _ = w.Write([]byte(`<sitemapindex>
+				<sitemap><loc>https://elsewhere.example/sitemap.xml</loc></sitemap>
+				<sitemap><loc>/pages.xml.gz</loc></sitemap>
+				<sitemap><loc>/nested.xml</loc></sitemap>
+				<sitemap><loc>/over-the-limit.xml</loc></sitemap>
+			</sitemapindex>`))
+		case "/pages.xml.gz":
+			_, _ = w.Write(compressed.Bytes())
+		case "/nested.xml":
+			_, _ = w.Write([]byte(`<sitemapindex><sitemap><loc>/deeper.xml</loc></sitemap></sitemapindex>`))
+		default:
+			_, _ = w.Write([]byte(`<urlset><url><loc>https://example.com/admin/</loc></url></urlset>`))
+		}
+	}))
+	defer server.Close()
+
+	analysis := testFetcher.Analyze(server.URL)
+	if !analysis.SitemapIndex || analysis.SitemapsRead != 1 || analysis.SitemapsSkipped != 3 {
+		t.Fatalf("index read as %+v, want 1 sitemap read and 3 skipped", analysis)
+	}
+	if analysis.TotalURLs != 1 || analysis.TotalDangerous != 1 || analysis.DangerousPaths[0].Category != "Backup Location" {
+		t.Errorf("got %+v, want the backup URL from the compressed sitemap", analysis)
 	}
 }

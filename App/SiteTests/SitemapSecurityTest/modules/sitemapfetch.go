@@ -6,7 +6,11 @@ import (
 	"Engine-AntiGinx/App/SSRF"
 	"Engine-AntiGinx/App/SiteTests"
 	"Engine-AntiGinx/App/SiteTests/SensitivePaths"
+	"bytes"
+	"compress/gzip"
 	"fmt"
+	"html"
+	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -20,6 +24,10 @@ type Fetcher struct {
 	DangerousPatterns SensitivePaths.Matcher
 	Timeout           time.Duration
 	MaxBodyBytes      int64
+	// MaxChildSitemaps is how many sitemaps of a sitemap index are read, and
+	// ChildConcurrency how many of them at a time.
+	MaxChildSitemaps int
+	ChildConcurrency int
 }
 
 // SitemapPath is one URL declared in the sitemap whose path matched a dangerous pattern.
@@ -33,28 +41,107 @@ type SitemapPath struct {
 // path exposure.
 type SitemapAnalysis struct {
 	SitemapAccessible bool          `json:"sitemap_accessible"`
+	SitemapIndex      bool          `json:"sitemap_index"`    // Whether /sitemap.xml is an index of further sitemaps
+	SitemapsRead      int           `json:"sitemaps_read"`    // Sitemap files whose URLs were analysed
+	SitemapsSkipped   int           `json:"sitemaps_skipped"` // Sitemaps of the index left unread: over the limit, on another site or unreachable
 	TotalURLs         int           `json:"total_urls"`
 	DangerousPaths    []SitemapPath `json:"dangerous_paths"`
 	TotalDangerous    int           `json:"total_dangerous"`
 }
 
-// locPattern matches <loc>URL</loc> tags, allowing newlines inside <loc> content.
-var locPattern = regexp.MustCompile(`(?s)<loc>(.*?)</loc>`)
+var (
+	// locPattern matches <loc>URL</loc> tags, allowing newlines inside <loc> content.
+	locPattern = regexp.MustCompile(`(?s)<loc>(.*?)</loc>`)
+	// cdataPattern unwraps a <loc> written as <![CDATA[...]]>.
+	cdataPattern = regexp.MustCompile(`(?s)^<!\[CDATA\[(.*)\]\]>$`)
+	// Root elements of a sitemap and of a sitemap index (sitemaps.org protocol).
+	urlsetPattern       = regexp.MustCompile(`<(?:[A-Za-z0-9_-]+:)?urlset[\s>]`)
+	sitemapIndexPattern = regexp.MustCompile(`<(?:[A-Za-z0-9_-]+:)?sitemapindex[\s>]`)
+)
 
-// Analyze fetches and analyzes the sitemap.xml file for dangerous path exposures.
+// Analyze fetches and analyzes the sitemap.xml file for dangerous path exposures. When it is
+// a sitemap index, as WordPress, Yoast and Shopify publish, the URLs are in the sitemaps it
+// lists, so those are read in its place.
 func (f Fetcher) Analyze(baseUrl string) SitemapAnalysis {
 	analysis := SitemapAnalysis{DangerousPaths: []SitemapPath{}}
+	client := SSRF.NewClient(f.Timeout)
 
-	// Fetch sitemap.xml
-	page, err := SiteTests.Fetch(SSRF.NewClient(f.Timeout), baseUrl+"/sitemap.xml", f.MaxBodyBytes)
-
-	// If sitemap doesn't exist or is inaccessible, return safe result
-	if err != nil || page.Status != http.StatusOK {
+	root, ok := f.fetchSitemap(client, baseUrl+"/sitemap.xml")
+	if !ok {
 		return analysis
 	}
-
 	analysis.SitemapAccessible = true
-	return f.match(extractUrlsFromSitemap(string(page.Body)), analysis)
+
+	locations := extractUrlsFromSitemap(root.body)
+	if !root.index {
+		analysis.SitemapsRead = 1
+		return f.match(locations, analysis)
+	}
+
+	// Only sitemaps of the scanned site are read, and only up to the limit; a nested index is
+	// not followed, as the protocol does not allow one
+	analysis.SitemapIndex = true
+	children := []string{}
+	for _, location := range locations {
+		child, err := root.url.Parse(location)
+		if err != nil || SiteTests.SiteDomain(child.Hostname()) != SiteTests.SiteDomain(root.url.Hostname()) || len(children) >= f.MaxChildSitemaps {
+			analysis.SitemapsSkipped++
+			continue
+		}
+		children = append(children, child.String())
+	}
+
+	pages := SiteTests.ProbeAll(children, f.ChildConcurrency, func(location string) ([]string, bool) {
+		child, ok := f.fetchSitemap(client, location)
+		if !ok || child.index {
+			return nil, false
+		}
+		return extractUrlsFromSitemap(child.body), true
+	})
+	analysis.SitemapsRead = len(pages)
+	analysis.SitemapsSkipped += len(children) - len(pages)
+
+	urls := []string{}
+	for _, page := range pages {
+		urls = append(urls, page...)
+	}
+	return f.match(urls, analysis)
+}
+
+// sitemapFile is one fetched sitemap or sitemap index.
+type sitemapFile struct {
+	body  string
+	index bool
+	url   *url.URL
+}
+
+// fetchSitemap fetches one sitemap file, gzip-compressed or not. A response that is not a
+// sitemap, such as the HTML page a catch-all route serves for any path, is not one.
+func (f Fetcher) fetchSitemap(client *http.Client, location string) (sitemapFile, bool) {
+	page, err := SiteTests.Fetch(client, location, f.MaxBodyBytes)
+	if err != nil || page.Status != http.StatusOK {
+		return sitemapFile{}, false
+	}
+
+	body := page.Body
+	if bytes.HasPrefix(body, []byte{0x1f, 0x8b}) {
+		reader, err := gzip.NewReader(bytes.NewReader(body))
+		if err != nil {
+			return sitemapFile{}, false
+		}
+		if body, err = io.ReadAll(io.LimitReader(reader, f.MaxBodyBytes)); err != nil {
+			return sitemapFile{}, false
+		}
+	}
+
+	content := string(body)
+	switch {
+	case sitemapIndexPattern.MatchString(content):
+		return sitemapFile{body: content, index: true, url: page.URL}, true
+	case urlsetPattern.MatchString(content):
+		return sitemapFile{body: content, url: page.URL}, true
+	}
+	return sitemapFile{}, false
 }
 
 // match checks every declared URL against the dangerous patterns and fills in the analysis.
@@ -101,6 +188,11 @@ func extractUrlsFromSitemap(content string) []string {
 
 	for _, match := range locPattern.FindAllStringSubmatch(content, -1) {
 		locValue := strings.TrimSpace(match[1])
+		if unwrapped := cdataPattern.FindStringSubmatch(locValue); unwrapped != nil {
+			locValue = strings.TrimSpace(unwrapped[1])
+		} else {
+			locValue = html.UnescapeString(locValue)
+		}
 		if locValue != "" && !seen[locValue] {
 			seen[locValue] = true
 			urls = append(urls, locValue)
@@ -126,9 +218,17 @@ func Describe(analysis SitemapAnalysis) string {
 		return "Sitemap.xml is not accessible or does not exist - unable to analyze for dangerous path exposure. This is acceptable for security, but may impact SEO."
 	}
 
+	scope := ""
+	if analysis.SitemapIndex {
+		scope = fmt.Sprintf(" in the %d sitemaps of the sitemap index", analysis.SitemapsRead)
+		if analysis.SitemapsSkipped > 0 {
+			scope += fmt.Sprintf(" (%d more not read)", analysis.SitemapsSkipped)
+		}
+	}
+
 	if analysis.TotalDangerous == 0 {
-		return fmt.Sprintf("Sitemap.xml is secure - no dangerous paths detected among %d URLs. The sitemap properly excludes administrative interfaces, API endpoints, and sensitive areas from search engine indexing.",
-			analysis.TotalURLs)
+		return fmt.Sprintf("Sitemap.xml is secure - no dangerous paths detected among %d URLs%s. The sitemap properly excludes administrative interfaces, API endpoints, and sensitive areas from search engine indexing.",
+			analysis.TotalURLs, scope)
 	}
 
 	// Group dangerous paths by category, keeping the sitemap's order within each
@@ -142,8 +242,8 @@ func Describe(analysis SitemapAnalysis) string {
 	}
 	sort.Strings(categories)
 
-	description := fmt.Sprintf("Sitemap.xml exposes %d dangerous paths that should not be indexed by search engines (out of %d total URLs):\n\n",
-		analysis.TotalDangerous, analysis.TotalURLs)
+	description := fmt.Sprintf("Sitemap.xml exposes %d dangerous paths that should not be indexed by search engines (out of %d total URLs%s):\n\n",
+		analysis.TotalDangerous, analysis.TotalURLs, scope)
 
 	return description + SiteTests.DescribeGroups(categoryGroups, "exposed", 3)
 }

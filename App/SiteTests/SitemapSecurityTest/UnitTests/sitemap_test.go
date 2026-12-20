@@ -34,12 +34,24 @@ func TestSitemapSites(t *testing.T) {
 		{"admin_listed", SiteTests.Low, []string{"exposes 1 dangerous paths", "out of 4 total URLs", "Administrative Interface: 1 exposed", "https://shop.example/admin/login"}},
 		{"several_listed", SiteTests.Low, []string{"exposes 4 dangerous paths", "out of 7 total URLs", "Backup Location: 1 exposed", "https://shop.example/backup/site-2026.zip"}},
 		{"many_listed", SiteTests.Low, []string{"exposes 7 dangerous paths", "out of 9 total URLs", "Administrative Interface: 2 exposed", "API Documentation: 1 exposed"}},
+		// A sitemap index lists further sitemaps: their URLs are the ones analysed, and only
+		// sitemaps of the scanned site are read
+		{"sitemap_index", SiteTests.Low, []string{"exposes 1 dangerous paths", "out of 3 total URLs in the 2 sitemaps of the sitemap index (1 more not read)", "https://shop.example/admin/login?next=/orders&tab=new"}},
 		{"mass_listed", SiteTests.Low, []string{"exposes 12 dangerous paths", "out of 14 total URLs", "Administrative Interface: 4 exposed", "... and 1 more", "Backup Location: 2 exposed"}},
 	}
 	for _, c := range cases {
 		t.Run(c.site, func(t *testing.T) {
 			UnitTestKit.Expect(t, run(t, c.site), c.level, c.fragments...)
 		})
+	}
+}
+
+// A catch-all route answers /sitemap.xml with an HTML page: that is no sitemap at all.
+func TestHTMLPageIsNotASitemap(t *testing.T) {
+	result := run(t, "no_sitemap", UnitTestKit.WithSoftNotFound(filepath.Join("sites", "no_sitemap", "index.html")))
+	UnitTestKit.Expect(t, result, SiteTests.None, "not accessible or does not exist")
+	if metadata := UnitTestKit.Metadata(t, result); metadata["sitemap_accessible"] != false {
+		t.Errorf("an HTML page reported as a sitemap: %v", metadata)
 	}
 }
 
