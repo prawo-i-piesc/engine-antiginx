@@ -22,20 +22,33 @@ go run ./App/main.go test --target example.com --tests phishing-url
 The two dimensions run independently, one per file in `modules/`.
 
 **Hostname** (`domainimpersonation.go`) compares the host against the brand dataset:
-- exact match against a known-legitimate domain, which ends the analysis in the target's favour
-- single-character edit distance — one insertion, deletion or substitution
-- adjacent-character transposition (`goolge`)
-- the letter-replacement table (`rn` for `m`, `1` for `l`, `0` for `o`)
+- a brand's own domain or its `www` host is known-legitimate, which ends the analysis in the
+  target's favour; any other host under a brand's domain (`mail.google.com`, a bucket on
+  `amazonaws.com`) is the brand's namespace, not an imitation, and is not compared further
+- both the full hostname and the site it belongs to are compared, so `www.paypa1.com` is
+  caught as `paypa1.com`; `xn--` labels are decoded from Punycode first, so a homograph
+  written as `xn--pypal-4ve.com` is compared as `pаypal.com`
+- single-character edit distance — one insertion, deletion or substitution — for brand names
+  of at least 5 letters (`minTypoNameLength`): one edit to a shorter name gives an ordinary
+  different name (`be.com` for `me.com`, `user.com` for `uber.com`)
+- adjacent-character transposition (`goolge`) and the letter-replacement table (`rn` for `m`,
+  `1` for `l`, `0` for `o`), for brand names of at least 4 letters (`minVariantNameLength`).
+  A replacement that is a single substitution (`paypa1`) is reported once, as a replacement,
+  not also as a typo
 - homograph detection: characters are normalised through the confusable map and re-compared,
   so a Cyrillic `а` in `pаypal.com` is caught even though the two strings differ in every byte
 
 Brands are compared in alphabetical order and the first lookalike match wins, so a hostname
-that resembles domains of two brands (`mea.com` is one edit from both `me.com` and `ea.com`)
-is always attributed to the same brand, here `apple`.
+that resembles domains of two brands is always attributed to the same brand.
 
 **Parameters** (`urlparameters.go`) walks the query string, the userinfo and the path,
 matching parameter names against four databases and their values against the dangerous
-scheme list. Base64-looking values are decoded and re-examined, which is what catches a
+scheme list. A name matches an entry when, without separators, it is the entry
+(`client_secret`), or when it ends in the entry as whole words (`user_password`,
+`accessToken`, `x-api-key`); an entry inside a longer word does not (`passengers`, `author`).
+Entries shorter than four letters (`url`, `pin`, `sid`) match only the whole name. A redirect
+counts as external when its target belongs to another site: `www.example.com` to
+`shop.example.com` stays inside one, `alice.github.io` to `bob.github.io` does not. Base64-looking values are decoded and re-examined, which is what catches a
 redirect target or a victim's e-mail address hidden one encoding deep.
 
 `core.go` then combines the two verdicts and assembles the metadata.
@@ -46,7 +59,7 @@ Two nested objects plus the fields needed for a quick verdict:
 
 | Key | Meaning |
 |---|---|
-| `url` | The analysed URL, **redacted** |
+| `url` | The analysed URL with every parameter value, the userinfo and the fragment replaced or removed |
 | `host` | The hostname analysed |
 | `is_suspicious` | Whether either dimension found anything |
 | `detected_patterns` | Every indicator from both dimensions |
@@ -72,11 +85,16 @@ Grades the evidence that the target is malicious, not a weakness of the site, so
 | `data.go` | The brand and domain datasets, the letter-replacement table, the confusable-character map and the parameter name databases. This is the part of the test that dates fastest and is meant to be edited often. |
 | `modules/domainimpersonation.go` | The hostname dimension and its `DomainAnalysis`. Brands are compared in alphabetical order, so a hostname close to two brands is always reported against the same one. |
 | `modules/domainimpersonation_test.go` | Unit tests for brand selection and known domains. |
+| `modules/punycode.go` | Decodes `xn--` hostname labels (RFC 3492) for the homograph comparison. |
 | `modules/urlparameters.go` | The parameter dimension and its `ParameterAnalysis`. |
 
 ## Notes
 
-Parameter values are never copied into the result. Only parameter names and a redacted form of the URL are reported, so a scan report can never leak the very credentials this test warns about.
+Parameter values are never copied into the result. Only parameter names and a redacted form of the URL are reported — every value replaced by `[REDACTED]`, the userinfo masked and the fragment, where the OAuth implicit flow puts tokens, dropped — so a scan report can never leak the credentials or the victim's address this test warns about.
+
+The sensitive-parameter list leaves out `code`: the OAuth authorization code travels in the query by design (RFC 6749, section 4.1.2).
+
+A brand name placed in the subdomain of an unrelated domain (`paypal.com.secure-login.example`) is not detected: only the path and query are searched for brand keywords.
 
 ---
 

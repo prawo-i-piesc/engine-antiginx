@@ -14,9 +14,11 @@ import (
 // engine looks for never means editing how it looks.
 var (
 	domainAnalyzer = modules.DomainAnalyzer{
-		Popular:            popularDomainDatabase,
-		LetterReplacements: popularLetterReplacementDatabase,
-		Confusables:        confusableRuneDatabase,
+		Popular:              popularDomainDatabase,
+		LetterReplacements:   popularLetterReplacementDatabase,
+		Confusables:          confusableRuneDatabase,
+		MinTypoNameLength:    minTypoNameLength,
+		MinVariantNameLength: minVariantNameLength,
 	}
 
 	parameterAnalyzer = modules.ParameterAnalyzer{

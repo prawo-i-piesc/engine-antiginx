@@ -58,8 +58,23 @@ func TestPhishingURLRedactsSecrets(t *testing.T) {
 		t.Errorf("description leaks a secret: %s", result.Description)
 	}
 	metadata := UnitTestKit.Metadata(t, result)
-	if got, want := metadata["url"], "https://[REDACTED]@example.com/login?lang=en&password=[REDACTED]&token=[REDACTED]"; got != want {
+	if got, want := metadata["url"], "https://[REDACTED]@example.com/login?lang=[REDACTED]&password=[REDACTED]&token=[REDACTED]"; got != want {
 		t.Errorf("reported url %v, want %v", got, want)
+	}
+}
+
+// No value reaches the report: not the victim's e-mail address a phishing link pre-fills, and
+// not a token in the fragment, where the OAuth implicit flow puts it.
+func TestPhishingURLRedactsEveryValue(t *testing.T) {
+	result := UnitTestKit.RunTarget(t, PhishingURLTest.New(), "https://example.com/welcome?email=victim@example.org&ref=dmljdGltQGV4YW1wbGUub3Jn#access_token=abc123")
+	metadata := UnitTestKit.Metadata(t, result)
+	if got, want := metadata["url"], "https://example.com/welcome?email=[REDACTED]&ref=[REDACTED]"; got != want {
+		t.Errorf("reported url %v, want %v", got, want)
+	}
+	for _, secret := range []string{"victim@", "example.org", "dmljdGlt", "abc123"} {
+		if strings.Contains(result.Description, secret) {
+			t.Errorf("description leaks %q: %s", secret, result.Description)
+		}
 	}
 }
 
@@ -89,17 +104,4 @@ func TestPhishingURLCleanMetadata(t *testing.T) {
 func TestPhishingURLWithoutTarget(t *testing.T) {
 	result := PhishingURLTest.New().Run(SiteTests.ScanContext{})
 	UnitTestKit.Expect(t, result, SiteTests.Info, "Target URL is unavailable")
-}
-
-// mea.com is one edit away from both me.com (apple) and ea.com (ea). Brands are compared in
-// sorted order, so it is attributed to apple on every run, not to whichever brand the map
-// iteration visits first.
-func TestLookalikeOfTwoBrandsIsDeterministic(t *testing.T) {
-	for run := 0; run < 100; run++ {
-		result := UnitTestKit.RunTarget(t, PhishingURLTest.New(), "https://mea.com/")
-		domain, _ := UnitTestKit.Metadata(t, result)["domain_analysis"].(map[string]any)
-		if domain["matched_brand"] != "apple" || domain["matched_legitimate_domain"] != "me.com" {
-			t.Fatalf("run %d matched %v (%v), want apple (me.com)", run, domain["matched_brand"], domain["matched_legitimate_domain"])
-		}
-	}
 }

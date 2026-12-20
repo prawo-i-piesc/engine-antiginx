@@ -165,6 +165,9 @@ var popularDomainDatabase = map[string][]string{
 	"aliexpress": {
 		"aliexpress.com",
 	},
+	"allegro": {
+		"allegro.pl", "allegrolokalnie.pl",
+	},
 	"etsy": {
 		"etsy.com",
 	},
@@ -272,11 +275,12 @@ var credentialParameterDatabase = []string{
 }
 
 // sensitiveParameterDatabase lists query parameter names that carry authentication or payment
-// material.
+// material. "code" is not one: the OAuth authorization code travels in the query by design
+// (RFC 6749, section 4.1.2), and promo_code or country_code are not secrets.
 var sensitiveParameterDatabase = []string{
 	"token", "accesstoken", "idtoken", "refreshtoken", "authtoken", "auth",
 	"authorization", "apikey", "apitoken", "session", "sessionid", "jsessionid",
-	"phpsessid", "sid", "otp", "mfa", "2fa", "pin", "code", "cardnumber",
+	"phpsessid", "sid", "otp", "mfa", "2fa", "pin", "cardnumber",
 	"creditcard", "cvv", "cvc", "iban", "ssn",
 }
 

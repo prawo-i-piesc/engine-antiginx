@@ -16,6 +16,11 @@ type DomainAnalyzer struct {
 	Popular            map[string][]string
 	LetterReplacements map[string][]string
 	Confusables        map[rune]rune
+	// Shortest brand name compared for a one-character typo, and for a transposition or a
+	// letter replacement. One edit to a shorter name is a different, ordinary name (me.com and
+	// be.com, uber.com and user.com), not an imitation.
+	MinTypoNameLength    int
+	MinVariantNameLength int
 }
 
 // DomainAnalysis is what the hostname comparison found. Fields are in the alphabetical order
@@ -58,49 +63,92 @@ func (a DomainAnalyzer) Analyze(host string) DomainAnalysis {
 		return match
 	}
 
-	if brand, ok := legalDomains[host]; ok {
+	// The brand's own domain, or its www host, is legitimate. Any other host under it is
+	// the brand's namespace, not an imitation of it; it may still be a customer's site on a
+	// platform such as amazonaws.com, so it is not called legitimate either.
+	site := SiteTests.SiteDomain(host)
+	if brand, ok := legalDomains[host]; ok || legalDomains[site] != "" {
+		if !ok && host != "www."+site {
+			return match
+		}
+		if !ok {
+			brand = legalDomains[site]
+		}
 		match.IsKnownLegitimate = true
 		match.MatchedBrand = brand
-		match.MatchedLegitimateDomain = host
+		match.MatchedLegitimateDomain = site
+		if ok {
+			match.MatchedLegitimateDomain = host
+		}
 		return match
 	}
 
+	// The full hostname is compared, for brand domains with a subdomain of their own such as
+	// cloud.google.com, and so is the site it belongs to, so www.paypa1.com is compared as
+	// paypa1.com. An xn-- label is compared in Unicode, as the browser displays it.
+	unicodeHost := decodeHostname(host)
+	candidates := SiteTests.UniqueStrings([]string{unicodeHost, decodeHostname(site)})
+
 	for _, brand := range brands {
 		for _, legit := range a.Popular[brand] {
-			patterns := []string{}
-
-			if hasSameSuffix(host, legit) && isSingleEditDistance(host, legit) {
-				patterns = append(patterns, "single-character typo")
-			}
-
-			if hasSameSuffix(host, legit) && isTranspositionVariant(host, legit) {
-				patterns = append(patterns, "adjacent-letter transposition")
-			}
-
-			if hasSameSuffix(host, legit) && matchesReplacementVariant(host, legit, a.LetterReplacements) {
-				patterns = append(patterns, "popular letter replacement")
-			}
-
-			if a.looksLikeConfusableHomograph(host, legit) {
-				count := a.countConfusableCharacters(host)
-				if count > 0 {
-					patterns = append(patterns, "homograph/confusable character")
-					match.HomographCharCount = count
+			for _, candidate := range candidates {
+				patterns, homographs := a.compare(candidate, legit)
+				if len(patterns) == 0 {
+					continue
 				}
-			}
-
-			if len(patterns) > 0 {
 				match.IsSuspicious = true
 				match.MatchedBrand = brand
 				match.MatchedLegitimateDomain = legit
-				match.DetectedPatterns = SiteTests.UniqueStrings(patterns)
-				match.LookalikeExamples = []string{fmt.Sprintf("%s resembles %s", host, legit)}
+				match.DetectedPatterns = patterns
+				match.HomographCharCount = homographs
+				shown := host
+				if unicodeHost != host {
+					shown = fmt.Sprintf("%s (%s)", host, unicodeHost)
+				}
+				match.LookalikeExamples = []string{fmt.Sprintf("%s resembles %s", shown, legit)}
 				return match
 			}
 		}
 	}
 
 	return match
+}
+
+// compare returns the kinds of resemblance between a hostname and one legitimate domain, and
+// how many confusable characters the hostname uses when it is a homograph of it. A letter
+// replacement that is a single substitution (paypa1) is one finding, not also a typo: the
+// grade counts independent kinds of resemblance.
+func (a DomainAnalyzer) compare(host, legit string) ([]string, int) {
+	patterns := []string{}
+	nameLength := len(brandName(legit))
+
+	if hasSameSuffix(host, legit) && nameLength >= a.MinVariantNameLength {
+		replacement := matchesReplacementVariant(host, legit, a.LetterReplacements)
+		if nameLength >= a.MinTypoNameLength && isSingleEditDistance(host, legit) && !replacement {
+			patterns = append(patterns, "single-character typo")
+		}
+		if isTranspositionVariant(host, legit) {
+			patterns = append(patterns, "adjacent-letter transposition")
+		}
+		if replacement {
+			patterns = append(patterns, "popular letter replacement")
+		}
+	}
+
+	homographs := 0
+	if a.looksLikeConfusableHomograph(host, legit) {
+		if homographs = a.countConfusableCharacters(host); homographs > 0 {
+			patterns = append(patterns, "homograph/confusable character")
+		}
+	}
+	return patterns, homographs
+}
+
+// brandName is the name a domain was registered under, without its suffix: google for
+// google.co.uk and for cloud.google.com.
+func brandName(domain string) string {
+	name, _, _ := strings.Cut(SiteTests.RegistrableDomain(domain), ".")
+	return name
 }
 
 // EvaluateDomainThreat determines the security threat classification based on the detected
@@ -180,7 +228,7 @@ func (a DomainAnalyzer) normalizeConfusables(s string) string {
 // containsNonASCII checks if a string contains any non-ASCII characters.
 func containsNonASCII(s string) bool {
 	for _, r := range s {
-		if r > utf8.RuneSelf {
+		if r >= utf8.RuneSelf {
 			return true
 		}
 	}

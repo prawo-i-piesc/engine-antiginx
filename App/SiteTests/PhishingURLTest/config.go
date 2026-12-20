@@ -15,5 +15,13 @@ const (
 	minBrandKeywordLength       = 5   // shortest brand name safe to match in a path
 )
 
+// Shortest brand name, without its suffix, compared for a one-character typo, and for an
+// adjacent-letter transposition or a letter replacement. One edit to a shorter name gives an
+// ordinary different name (be.com for me.com, user.com for uber.com), not an imitation.
+const (
+	minTypoNameLength    = 5
+	minVariantNameLength = 4
+)
+
 // redactedPlaceholder replaces every secret rendered into the reported URL.
 const redactedPlaceholder = "[REDACTED]"

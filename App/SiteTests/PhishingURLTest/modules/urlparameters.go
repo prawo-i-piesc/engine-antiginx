@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 // ParameterAnalyzer decides what the non-hostname part of a URL is carrying.
@@ -264,23 +265,65 @@ func sortedParameterNames(query url.Values) []string {
 }
 
 // matchesParameterDatabase checks whether a parameter name matches any entry of a parameter
-// database.
+// database. The name matches when, without its separators, it is the entry (client_secret is
+// clientsecret), or when it ends in the entry as whole words (user_password, accessToken,
+// x-api-key). An entry inside a longer word does not match: passengers is not a password,
+// author is not auth. Entries shorter than four letters (url, pin, sid) are too common as
+// the last word of unrelated names, so they match only the whole name.
 func matchesParameterDatabase(name string, database []string) (string, bool) {
 	normalized := normalizeParameterName(name)
 	if normalized == "" {
 		return "", false
 	}
 
+	words := parameterNameWords(name)
 	for _, entry := range database {
 		if normalized == entry {
 			return entry, true
 		}
-		if len(entry) >= 4 && strings.Contains(normalized, entry) {
-			return entry, true
+		if len(entry) < 4 {
+			continue
+		}
+		for start := 1; start < len(words); start++ {
+			if strings.Join(words[start:], "") == entry {
+				return entry, true
+			}
 		}
 	}
 
 	return "", false
+}
+
+// parameterNameWords splits a parameter name into lowercase words at separators and at
+// camelCase boundaries: accessToken and access_token both give access, token.
+func parameterNameWords(name string) []string {
+	words := []string{}
+	current := []rune{}
+	previousLower := false
+	flush := func() {
+		if len(current) > 0 {
+			words = append(words, strings.ToLower(string(current)))
+			current = current[:0]
+		}
+	}
+	for _, r := range strings.TrimSpace(name) {
+		switch {
+		case unicode.IsUpper(r):
+			if previousLower {
+				flush()
+			}
+			current = append(current, r)
+			previousLower = false
+		case unicode.IsLetter(r) || unicode.IsDigit(r):
+			current = append(current, r)
+			previousLower = true
+		default:
+			flush()
+			previousLower = false
+		}
+	}
+	flush()
+	return words
 }
 
 // normalizeParameterName lowercases a parameter name and removes the separators commonly used
@@ -334,8 +377,9 @@ func isExternalRedirectTarget(currentHost string, value string) bool {
 		return false
 	}
 
-	// Redirects between a host and its own subdomains stay inside the same site.
-	return !strings.HasSuffix(targetHost, "."+currentHost) && !strings.HasSuffix(currentHost, "."+targetHost)
+	// Redirects within one site, between www.example.com and shop.example.com, stay inside
+	// it; on a hosting platform each customer's subdomain is a site of its own.
+	return SiteTests.SiteDomain(targetHost) != SiteTests.SiteDomain(currentHost)
 }
 
 // decodeHiddenPayload detects base64 encoded content inside a parameter value.
@@ -488,11 +532,15 @@ func containsStructuralIndicator(indicators []string, fragment string) bool {
 	return false
 }
 
-// RedactURL renders the analyzed URL with every secret removed, so the finding can be stored
-// and displayed without leaking the credentials it reports.
+// RedactURL renders the analyzed URL with every parameter value, the userinfo and the
+// fragment removed, so the report names what the URL carries without repeating any of it: a
+// password, a victim's e-mail address, an OAuth token in the fragment or a value that decodes
+// to one.
 func (a ParameterAnalyzer) RedactURL(target *url.URL) string {
 	redacted := *target
 	redacted.User = nil
+	redacted.Fragment = ""
+	redacted.RawFragment = ""
 	redacted.RawQuery = a.redactedQuery(target)
 
 	rendered := redacted.String()
@@ -506,8 +554,8 @@ func (a ParameterAnalyzer) RedactURL(target *url.URL) string {
 	return rendered
 }
 
-// redactedQuery renders the query string with the values of credential and sensitive
-// parameters replaced by the redaction placeholder.
+// redactedQuery renders the query string with every value replaced by the redaction
+// placeholder; an empty value stays empty.
 func (a ParameterAnalyzer) redactedQuery(target *url.URL) string {
 	query := target.Query()
 	if len(query) == 0 {
@@ -516,15 +564,12 @@ func (a ParameterAnalyzer) redactedQuery(target *url.URL) string {
 
 	pairs := []string{}
 	for _, name := range sortedParameterNames(query) {
-		_, isCredential := matchesParameterDatabase(name, a.Credential)
-		_, isSensitive := matchesParameterDatabase(name, a.Sensitive)
-
 		for _, value := range query[name] {
-			if isCredential || isSensitive {
-				pairs = append(pairs, url.QueryEscape(name)+"="+a.RedactedPlaceholder)
+			if value == "" {
+				pairs = append(pairs, url.QueryEscape(name)+"=")
 				continue
 			}
-			pairs = append(pairs, url.QueryEscape(name)+"="+url.QueryEscape(value))
+			pairs = append(pairs, url.QueryEscape(name)+"="+a.RedactedPlaceholder)
 		}
 	}
 

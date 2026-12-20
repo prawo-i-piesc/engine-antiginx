@@ -29,7 +29,7 @@ func TestPhishingGrading(t *testing.T) {
 		{"https://example.com/?a=1&b=2&c=3", SiteTests.None, 100, "No phishing indicators detected in the 3 URL parameter(s)"},
 		{"https://gooogle.com/", SiteTests.Medium, 95, "gooogle.com appears to impersonate google (google.com)"},
 		{"https://googel.com/", SiteTests.Medium, 95, "adjacent-letter transposition"},
-		{"https://paypa1.com/login", SiteTests.High, 95, "impersonate paypal (paypal.com)"},
+		{"https://paypa1.com/login", SiteTests.Medium, 95, "impersonate paypal (paypal.com)"},
 		{"https://gооgle.com/", SiteTests.Medium, 95, "homograph/confusable character"},
 		{"https://example.com/?password=hunter2", SiteTests.Critical, 95, "credential parameter(s): password"},
 		{"https://example.com/?password=", SiteTests.High, 95, "credential parameter(s): password"},
